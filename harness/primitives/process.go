@@ -35,6 +35,8 @@ const (
 
 var errProcessDone = errors.New("process invocation is done")
 
+// ProcessStartRequest starts a command in a session and process group of its
+// own, with no controlling terminal. Its process group ID is its PID.
 type ProcessStartRequest struct {
 	Source        SourceID
 	CorrelationID CorrelationID
@@ -614,7 +616,13 @@ func prepareProcess(request ProcessStartRequest) (*exec.Cmd, processPipes, error
 	command := exec.Command(request.Path, request.Arguments...)
 	command.Dir = request.Directory
 	command.Env = request.Environment
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// A session of its own (setsid) gives the command no controlling
+	// terminal: opening /dev/tty fails at once (ENXIO), so a program that
+	// prompts there, such as sudo or ssh, fails instead of drawing over the
+	// caller's terminal and stopping in a background process group. The
+	// session's process group ID is the command's PID, as with Setpgid, so
+	// signalling and terminating the group still reach its descendants.
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if pipes.stdinRead != nil {
 		command.Stdin = pipes.stdinRead
 	}
