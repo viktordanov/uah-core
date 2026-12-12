@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 
 	"github.com/viktordanov/uah-core/harness/llm"
 	"github.com/viktordanov/uah-core/internal/openaiapi"
@@ -80,15 +79,16 @@ func encodeRequestBody(
 		// is not copied into an intermediate union value first.
 		params.Input = &openaiapi.InputParam{}
 	}
+	var pos inputPosition
 	body := requestBuffer(input, tools)
 	if err := json.MarshalWrite(body, params, json.Deterministic(true), json.WithMarshalers(
 		json.MarshalToFunc(func(encoder *jsontext.Encoder, _ openaiapi.InputParam) error {
-			return input.MarshalJSONTo(encoder)
+			return pos.MarshalJSONTo(encoder)
 		}),
 	)); err != nil {
 		return nil, fmt.Errorf("encode response request: %w", err)
 	}
-	return body.Bytes(), nil
+	return input.fill(body.Bytes(), pos)
 }
 
 func extendRequestBody(
@@ -109,8 +109,9 @@ func extendRequestBody(
 	for name, value := range standard {
 		fields[name] = value
 	}
+	var pos inputPosition
 	if len(input) != 0 {
-		fields["input"] = input
+		fields["input"] = &pos
 	}
 	for name, value := range extensions {
 		if _, standard := fields[name]; standard {
@@ -125,32 +126,61 @@ func extendRequestBody(
 	if err := json.MarshalWrite(extended, fields, json.Deterministic(true)); err != nil {
 		return nil, fmt.Errorf("encode response request: %w", err)
 	}
-	return extended.Bytes(), nil
+	return input.fill(extended.Bytes(), pos)
 }
 
-// requestInputItems holds each input item encoded once, so building a request
-// costs one pass over the history rather than one per nested union.
+// requestInputItems holds validated, deterministic JSON from
+// requestInputItem only. The encoder writes the request envelope once,
+// including a one-item array at the actual input field. The sentinel
+// keeps omitempty from dropping it. Filling
+// that array avoids parsing the already encoded history a second time.
 type requestInputItems []jsontext.Value
 
-func (items requestInputItems) MarshalJSONTo(encoder *jsontext.Encoder) error {
-	if err := encoder.WriteToken(jsontext.BeginArray); err != nil {
+type inputPosition int
+
+func (pos *inputPosition) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if err := enc.WriteToken(jsontext.BeginArray); err != nil {
 		return err
 	}
-	for _, item := range items {
-		if err := encoder.WriteValue(item); err != nil {
-			return err
-		}
+	*pos = inputPosition(enc.OutputOffset())
+	if err := enc.WriteToken(jsontext.Int(0)); err != nil {
+		return err
 	}
-	return encoder.WriteToken(jsontext.EndArray)
+	return enc.WriteToken(jsontext.EndArray)
+}
+
+func (items requestInputItems) fill(body []byte, pos inputPosition) ([]byte, error) {
+	if len(items) == 0 {
+		return body, nil
+	}
+	if pos <= 0 || int(pos)+1 >= len(body) || body[pos-1] != '[' || body[pos] != '0' || body[pos+1] != ']' {
+		return nil, errors.New("missing request input array")
+	}
+	extra := len(items) - 2 // separators, less the sentinel
+	for _, item := range items {
+		extra += len(item)
+	}
+	end := len(body)
+	body = slices.Grow(body, extra)[:end+extra]
+	start := int(pos)
+	copy(body[start+extra+1:], body[start+1:end])
+	for i, item := range items {
+		if i != 0 {
+			body[start] = ','
+			start++
+		}
+		start += copy(body[start:], item)
+	}
+	return body, nil
 }
 
 // requestBuffer returns an empty buffer that holds the request without
 // growing, since a large history would otherwise be copied each time the
 // buffer grows.
 func requestBuffer(input requestInputItems, tools openaiapi.ToolsArray) *bytes.Buffer {
-	size := 4 << 10
+	size, history := 4<<10, 0
 	for _, item := range input {
-		size += len(item) + len(",")
+		history += len(item) + len(",")
 	}
 	for _, tool := range tools {
 		encoded, _ := tool.MarshalJSON()
@@ -158,7 +188,7 @@ func requestBuffer(input requestInputItems, tools openaiapi.ToolsArray) *bytes.B
 	}
 	// An encoder writing to a bytes.Buffer grows it whenever less than a
 	// quarter of the written length remains available.
-	return bytes.NewBuffer(make([]byte, 0, size+size/4))
+	return bytes.NewBuffer(make([]byte, 0, history+size+size/4))
 }
 
 func requestInput(items []llm.Item) (requestInputItems, error) {
@@ -172,44 +202,6 @@ func requestInput(items []llm.Item) (requestInputItems, error) {
 		converted = append(converted, input)
 	}
 	return converted, nil
-}
-
-// inputCache keeps the previous request's input items and their encodings.
-// Each request resends the conversation with new items appended, so only items
-// that differ from the previous request's item at the same index are encoded.
-// An item's encoding depends only on the item and, for a tool result, on
-// whether its call was a custom tool call. Item data is not changed in place
-// once built.
-type inputCache struct {
-	mu      sync.Mutex
-	items   []llm.Item
-	custom  map[string]bool
-	encoded requestInputItems
-}
-
-func (cache *inputCache) encode(items []llm.Item) (requestInputItems, error) {
-	cache.mu.Lock()
-	previous, previousCustom, previousEncoded := cache.items, cache.custom, cache.encoded
-	cache.mu.Unlock()
-
-	custom := customCalls(items)
-	encoded := make(requestInputItems, 0, len(items))
-	for index, item := range items {
-		if index < len(previous) && sameItem(item, previous[index]) && sameCustom(item, custom, previousCustom) {
-			encoded = append(encoded, previousEncoded[index])
-			continue
-		}
-		input, err := requestInputItem(item, custom)
-		if err != nil {
-			return nil, fmt.Errorf("input item %d: %w", index, err)
-		}
-		encoded = append(encoded, input)
-	}
-
-	cache.mu.Lock()
-	cache.items, cache.custom, cache.encoded = slices.Clone(items), custom, encoded
-	cache.mu.Unlock()
-	return encoded, nil
 }
 
 // customCalls returns the call IDs of the custom tool calls in items. The wire
@@ -226,67 +218,6 @@ func customCalls(items []llm.Item) map[string]bool {
 		}
 	}
 	return custom
-}
-
-func sameCustom(item llm.Item, custom, previous map[string]bool) bool {
-	result, ok := item.Data.(llm.ToolResult)
-	return !ok || custom[result.CallID] == previous[result.CallID]
-}
-
-func sameItem(item, other llm.Item) bool {
-	if item.ProviderID != other.ProviderID || item.Type != other.Type {
-		return false
-	}
-	switch data := item.Data.(type) {
-	case llm.Message:
-		otherData, ok := other.Data.(llm.Message)
-		return ok && data == otherData
-	case llm.ToolCall:
-		otherData, ok := other.Data.(llm.ToolCall)
-		return ok && data == otherData
-	case llm.ToolResult:
-		otherData, ok := other.Data.(llm.ToolResult)
-		return ok && data.CallID == otherData.CallID && slices.Equal(data.Output, otherData.Output)
-	case llm.Reasoning:
-		otherData, ok := other.Data.(llm.Reasoning)
-		return ok && slices.Equal(data.Summary, otherData.Summary) && bytes.Equal(data.Raw, otherData.Raw)
-	case llm.ConfigurationUpdate:
-		otherData, ok := other.Data.(llm.ConfigurationUpdate)
-		return ok && data == otherData
-	default:
-		return false
-	}
-}
-
-func requestInputItem(source llm.Item, custom map[string]bool) (jsontext.Value, error) {
-	if source.Type == llm.ItemConfigurationUpdate {
-		return configurationUpdateItem(source)
-	}
-	if source.Type == llm.ItemMessage && source.ProviderID == "" {
-		message, ok := source.Data.(llm.Message)
-		if !ok {
-			return nil, fmt.Errorf("message item data must be llm.Message, got %T", source.Data)
-		}
-		var content openaiapi.EasyInputMessage_Content
-		if err := content.FromEasyInputMessageContent0(message.Text); err != nil {
-			return nil, err
-		}
-		converted := openaiapi.EasyInputMessage{
-			Content: content,
-			Role:    openaiapi.EasyInputMessageRole(message.Role),
-		}
-		if message.Phase != "" {
-			phase := openaiapi.MessagePhase(message.Phase)
-			converted.Phase = &phase
-		}
-		return json.Marshal(converted, json.Deterministic(true))
-	}
-
-	converted, err := requestItem(source, custom)
-	if err != nil {
-		return nil, err
-	}
-	return converted.MarshalJSON()
 }
 
 // configurationUpdateItem encodes an update as Codex sends it, which the
@@ -309,157 +240,6 @@ func configurationUpdateItem(source llm.Item) (jsontext.Value, error) {
 	}{Type: string(llm.ItemConfigurationUpdate), Reasoning: reasoning{Effort: update.ReasoningEffort}})
 }
 
-func requestItem(source llm.Item, custom map[string]bool) (openaiapi.Item, error) {
-	var item openaiapi.Item
-	switch source.Type {
-	case llm.ItemMessage:
-		message, ok := source.Data.(llm.Message)
-		if !ok {
-			return item, fmt.Errorf("message item data must be llm.Message, got %T", source.Data)
-		}
-		if message.Role != llm.RoleAssistant {
-			var content openaiapi.InputContent
-			if err := setUnion(&content, openaiapi.InputTextContent{
-				Text: message.Text,
-				Type: openaiapi.InputTextContentTypeInputText,
-			}); err != nil {
-				return item, err
-			}
-			messageType := openaiapi.InputMessageTypeMessage
-			converted := openaiapi.InputMessage{
-				Content: []openaiapi.InputContent{content},
-				Role:    openaiapi.InputMessageRole(message.Role),
-				Type:    &messageType,
-			}
-			if err := setUnion(&item, converted); err != nil {
-				return item, err
-			}
-			return item, nil
-		}
-		content, err := requestOutputMessageContent(message)
-		if err != nil {
-			return item, err
-		}
-		converted := openaiapi.OutputMessage{
-			Content: content,
-			Id:      source.ProviderID,
-			Role:    openaiapi.OutputMessageRoleAssistant,
-			Status:  openaiapi.OutputMessageStatusCompleted,
-			Type:    openaiapi.OutputMessageTypeMessage,
-		}
-		if message.Phase != "" {
-			phase := openaiapi.MessagePhase(message.Phase)
-			converted.Phase = &phase
-		}
-		if err := setUnion(&item, converted); err != nil {
-			return item, err
-		}
-	case llm.ItemToolCall:
-		call, ok := source.Data.(llm.ToolCall)
-		if !ok {
-			return item, fmt.Errorf("tool_call item data must be llm.ToolCall, got %T", source.Data)
-		}
-		if call.Custom {
-			converted := openaiapi.CustomToolCall{
-				CallId: call.CallID,
-				Input:  call.Arguments,
-				Name:   call.Name,
-				Type:   openaiapi.CustomToolCallTypeCustomToolCall,
-			}
-			if source.ProviderID != "" {
-				converted.Id = &source.ProviderID
-			}
-			if err := setUnion(&item, converted); err != nil {
-				return item, err
-			}
-			break
-		}
-		arguments, err := requestToolCallArguments(call.Arguments)
-		if err != nil {
-			return item, fmt.Errorf("encode tool call %q arguments: %w", call.CallID, err)
-		}
-		converted := openaiapi.FunctionToolCall{
-			Arguments: arguments,
-			CallId:    call.CallID,
-			Name:      call.Name,
-			Type:      openaiapi.FunctionCall,
-		}
-		if source.ProviderID != "" {
-			converted.Id = &source.ProviderID
-		}
-		if err := setUnion(&item, converted); err != nil {
-			return item, err
-		}
-	case llm.ItemToolResult:
-		output, ok := source.Data.(llm.ToolResult)
-		if !ok {
-			return item, fmt.Errorf("tool_result item data must be llm.ToolResult, got %T", source.Data)
-		}
-		contents := make(openaiapi.FunctionCallOutputItemParamOutput1, len(output.Output))
-		for i, part := range output.Output {
-			var content any
-			switch part.Kind {
-			case llm.ToolResultText:
-				content = openaiapi.InputTextContentParam{
-					Text: part.Value,
-					Type: openaiapi.InputTextContentParamTypeInputText,
-				}
-			case llm.ToolResultImage:
-				content = openaiapi.InputImageContentParamAutoParam{
-					ImageUrl: &part.Value,
-					Type:     openaiapi.InputImageContentParamAutoParamTypeInputImage,
-				}
-			default:
-				return item, fmt.Errorf("unsupported tool result kind %q", part.Kind)
-			}
-			if err := setUnion(&contents[i], content); err != nil {
-				return item, err
-			}
-		}
-		if custom[output.CallID] {
-			var value openaiapi.CustomToolCallOutput_Output
-			if err := setUnion(&value, contents); err != nil {
-				return item, err
-			}
-			converted := openaiapi.CustomToolCallOutput{
-				CallId: output.CallID,
-				Output: value,
-				Type:   openaiapi.CustomToolCallOutputTypeCustomToolCallOutput,
-			}
-			if err := setUnion(&item, converted); err != nil {
-				return item, err
-			}
-			break
-		}
-		var value openaiapi.FunctionCallOutputItemParam_Output
-		if err := setUnion(&value, contents); err != nil {
-			return item, err
-		}
-		converted := openaiapi.FunctionCallOutputItemParam{
-			CallId: &output.CallID,
-			Output: value,
-			Type:   openaiapi.FunctionCallOutputItemParamTypeFunctionCallOutput,
-		}
-		if err := setUnion(&item, converted); err != nil {
-			return item, err
-		}
-	case llm.ItemReasoning:
-		reasoning, ok := source.Data.(llm.Reasoning)
-		if !ok {
-			return item, fmt.Errorf("reasoning item data must be llm.Reasoning, got %T", source.Data)
-		}
-		if len(reasoning.Raw) == 0 {
-			return item, errors.New("reasoning item must carry the provider item in Raw")
-		}
-		if err := setUnion(&item, reasoning.Raw); err != nil {
-			return item, err
-		}
-	default:
-		return item, fmt.Errorf("unsupported input item type %q", source.Type)
-	}
-	return item, nil
-}
-
 func requestToolCallArguments(arguments string) (string, error) {
 	value := jsontext.Value(arguments)
 	if value.Kind() == jsontext.KindBeginObject && value.IsValid() {
@@ -471,23 +251,6 @@ func requestToolCallArguments(arguments string) (string, error) {
 		InvalidArguments string `json:"invalid_arguments"`
 	}{InvalidArguments: arguments})
 	return string(encoded), err
-}
-
-func requestOutputMessageContent(message llm.Message) ([]openaiapi.OutputMessageContent, error) {
-	content := make([]openaiapi.OutputMessageContent, 0, 1)
-	if message.Text != "" {
-		var part openaiapi.OutputMessageContent
-		if err := setUnion(&part, openaiapi.OutputTextContent{
-			Annotations: []openaiapi.Annotation{},
-			Logprobs:    []openaiapi.LogProb{},
-			Text:        message.Text,
-			Type:        openaiapi.OutputText,
-		}); err != nil {
-			return nil, err
-		}
-		content = append(content, part)
-	}
-	return content, nil
 }
 
 func requestTools(source []llm.Tool) (openaiapi.ToolsArray, error) {

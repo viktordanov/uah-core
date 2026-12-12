@@ -316,7 +316,7 @@ func TestRequestBodyEncodesConfigurationUpdate(t *testing.T) {
 		t.Fatalf("reasoning effort = %q, want the request's", got.Reasoning.Effort)
 	}
 
-	var cache inputCache
+	var cache InputCache
 	for range 2 {
 		encoded, err := cache.encode(request.Input)
 		if err != nil {

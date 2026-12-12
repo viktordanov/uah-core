@@ -1,0 +1,143 @@
+package responsesapi
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"hash"
+	"slices"
+	"sync"
+
+	"github.com/viktordanov/uah-core/harness/llm"
+)
+
+// InputCache keeps at most one encoded request prefix across adapters.
+// The zero value is ready for concurrent use. It retains up to 24 MiB of
+// item bytes and 16,384 fixed-size keys, never source items, credentials,
+// responses, transport headers or references to a session's history.
+type InputCache struct {
+	mu      sync.Mutex
+	items   []inputKey
+	encoded requestInputItems
+	epoch   uint64
+}
+
+const (
+	maxInputBytes = 24 << 20
+	maxInputItems = 16 << 10
+)
+
+// Clear releases all retained input. An encode that started before Clear
+// cannot put a previous request back into the cache.
+func (cache *InputCache) Clear() {
+	cache.mu.Lock()
+	cache.items, cache.encoded = nil, nil
+	cache.epoch++
+	cache.mu.Unlock()
+}
+
+func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
+	if cache == nil {
+		return requestInput(items)
+	}
+	cache.mu.Lock()
+	previous, values, epoch := cache.items, cache.encoded, cache.epoch
+	cache.mu.Unlock()
+	custom := customCalls(items)
+	encoded := make(requestInputItems, len(items))
+	keys := make([]inputKey, min(len(items), maxInputItems))
+	writer := keyWriter{h: sha256.New()}
+	budget := maxInputBytes
+	for i, item := range items {
+		if i < len(keys) {
+			writer.key(&keys[i], item, custom)
+			if i < len(previous) && keys[i] == previous[i] {
+				encoded[i] = values[i]
+			}
+		}
+		if encoded[i] == nil {
+			input, err := requestInputItem(item, custom)
+			if err != nil {
+				return nil, fmt.Errorf("input item %d: %w", i, err)
+			}
+			encoded[i] = input
+		}
+		if i < len(keys) {
+			budget -= cap(encoded[i])
+			if budget < 0 {
+				keys = keys[:i]
+			}
+		}
+	}
+	// Clone only the retained headers. A subslice of encoded could pin
+	// everything beyond the budget through its backing array.
+	retained := slices.Clone(encoded[:len(keys)])
+	cache.mu.Lock()
+	if cache.epoch == epoch {
+		cache.items, cache.encoded = keys, retained
+	}
+	cache.mu.Unlock()
+	return encoded, nil
+}
+
+type inputKey [sha256.Size]byte
+
+// Length-prefixed fields distinguish adversarial splits of tool inputs.
+// A digest avoids retaining a large source slice for a tiny visible item.
+type keyWriter struct {
+	h      hash.Hash
+	length [8]byte
+	buf    [4096]byte
+}
+
+func (w *keyWriter) text(value string) {
+	binary.LittleEndian.PutUint64(w.length[:], uint64(len(value)))
+	_, _ = w.h.Write(w.length[:])
+	for value != "" {
+		n := copy(w.buf[:], value)
+		_, _ = w.h.Write(w.buf[:n])
+		value = value[n:]
+	}
+}
+
+func (w *keyWriter) key(out *inputKey, item llm.Item, custom map[string]bool) {
+	w.h.Reset()
+	w.text(string(item.Type))
+	w.text(item.ProviderID)
+	// Include the concrete type as well as item.Type. A malformed item
+	// must still reach the encoder's type and argument checks.
+	switch data := item.Data.(type) {
+	case llm.Message:
+		w.text("message")
+		w.text(string(data.Role))
+		w.text(data.Phase)
+		w.text(data.Text)
+	case llm.ToolCall:
+		if data.Custom {
+			w.text("custom")
+		} else {
+			w.text("function")
+		}
+		w.text(data.CallID)
+		w.text(data.Name)
+		w.text(data.Arguments)
+	case llm.ToolResult:
+		if custom[data.CallID] {
+			w.text("custom_result")
+		} else {
+			w.text("function_result")
+		}
+		w.text(data.CallID)
+		for _, part := range data.Output {
+			w.text(string(part.Kind))
+			w.text(part.Value)
+		}
+	case llm.Reasoning:
+		w.text("reasoning")
+		_, _ = w.h.Write(data.Raw) // Summary is never used on the wire.
+	case llm.ConfigurationUpdate:
+		w.text("configuration")
+		w.text(string(data.ReasoningEffort))
+	}
+	w.h.Sum(out[:0])
+}

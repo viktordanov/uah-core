@@ -174,7 +174,7 @@ func TestInputCacheMatchesLegacyEncoding(t *testing.T) {
 		{name: "empty"},
 		{name: "full", input: history},
 	}
-	var cache inputCache
+	var cache InputCache
 	for _, step := range steps {
 		request := llm.Request{Model: llm.Model{ID: "gpt-test"}, Input: step.input}
 		want, wantErr := legacyRequestBody(request, "", nil)
@@ -200,7 +200,7 @@ func TestInputCacheMatchesLegacyEncoding(t *testing.T) {
 
 func TestInputCacheReusesUnchangedItems(t *testing.T) {
 	history := benchmarkRequest(2).Input
-	var cache inputCache
+	var cache InputCache
 	first, err := cache.encode(history[:6])
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +241,7 @@ func BenchmarkRequestBody(b *testing.B) {
 		}
 		// An adapter's next request: the previous request's history plus one turn.
 		previous := request.Input[:len(request.Input)-5]
-		var warm inputCache
+		var warm InputCache
 		if _, err := warm.encode(previous); err != nil {
 			b.Fatal(err)
 		}
@@ -253,7 +253,7 @@ func BenchmarkRequestBody(b *testing.B) {
 			b.SetBytes(int64(len(body)))
 			b.ReportAllocs()
 			for b.Loop() {
-				cache := inputCache{items: warm.items, encoded: warm.encoded}
+				cache := InputCache{items: warm.items, encoded: warm.encoded}
 				input, err := cache.encode(request.Input)
 				if err != nil {
 					b.Fatal(err)

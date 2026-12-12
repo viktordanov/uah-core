@@ -96,7 +96,7 @@ func TestInputCacheReencodesResultWhenItsCallKindChanges(t *testing.T) {
 		{Type: llm.ItemToolCall, Data: llm.ToolCall{CallID: "call-1", Name: "apply_patch", Arguments: `{}`, Custom: true}},
 		result,
 	}
-	var cache inputCache
+	var cache InputCache
 	for _, input := range [][]llm.Item{function, custom, custom, function} {
 		got, err := cache.encode(input)
 		if err != nil {

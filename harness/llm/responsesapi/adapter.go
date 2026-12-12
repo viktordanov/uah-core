@@ -50,6 +50,8 @@ type CacheKeyPlacement struct {
 }
 
 type Config struct {
+	// InputCache shares bounded encodings across short-lived clients. Nil gives this adapter its own.
+	InputCache        *InputCache
 	Endpoint          string
 	Headers           map[string][]string
 	CacheKeyPlacement CacheKeyPlacement
@@ -71,7 +73,7 @@ type adapter struct {
 	cacheKeyPlacement CacheKeyPlacement
 	maxAttempts       int
 	extensions        map[string]jsontext.Value
-	inputs            inputCache
+	inputs            *InputCache
 }
 
 var _ llm.Adapter = (*adapter)(nil)
@@ -90,7 +92,11 @@ func NewAdapter(remote *primitives.RemoteClient, config Config) (llm.Adapter, er
 	if maxAttempts <= 0 {
 		return nil, errors.New("max attempts must be positive")
 	}
+	if config.InputCache == nil {
+		config.InputCache = new(InputCache)
+	}
 	return &adapter{
+		inputs:            config.InputCache,
 		remote:            remote,
 		endpoint:          config.Endpoint,
 		headers:           config.Headers,
@@ -131,8 +137,10 @@ func (adapter *adapter) Respond(ctx context.Context, request llm.Request, option
 	return decodeResponse(responseBody)
 }
 
-const modelResponseIdleTimeout = 30 * time.Minute
-const maxSSEFrameBytes = 256 << 20
+const (
+	modelResponseIdleTimeout = 30 * time.Minute
+	maxSSEFrameBytes         = 256 << 20
+)
 
 func (adapter *adapter) remoteRequest(body []byte, cacheKey string) primitives.RemoteRequest {
 	correlationID := primitives.CorrelationID(uuid.New().String())
