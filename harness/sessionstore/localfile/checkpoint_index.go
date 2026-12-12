@@ -80,28 +80,60 @@ func (r checkpointRecord) replay(tail io.Reader, size int64) (*Checkpoint, error
 	}
 	state := newStoredState(r.Session.ID, r.Session.CreatedAt)
 	state.itemSequence, state.latestTurnID = r.Cursor.Sequence, r.Cursor.TurnID
+	if err := r.restoreTurns(&state); err != nil {
+		return nil, err
+	}
+	pending, err := r.restoreOperations(&state)
+	if err != nil {
+		return nil, err
+	}
+	state, n, err := decodeRecords(tail, state, nil)
+	if err != nil {
+		return nil, fmt.Errorf("checkpoint tail: %w", err)
+	}
+	if n != size {
+		return nil, errors.New("incomplete checkpoint tail")
+	}
+	return &Checkpoint{
+		Cursor: r.Cursor, Index: r.Index, Data: r.Data, Tail: state.Items,
+		Resume: state.resumeAfter(slices.Clip(r.Index.InputIDs), pending),
+	}, nil
+}
+
+func (r checkpointRecord) restoreTurns(state *storedState) error {
 	for _, id := range r.Index.Turns {
 		if _, ok := state.turns[id]; ok || id == "" {
-			return nil, errors.New("invalid or duplicate checkpoint turn")
+			return errors.New("invalid or duplicate checkpoint turn")
 		}
 		state.turns[id] = struct{}{}
 		state.ownedTurns[id] = struct{}{}
 	}
 	if _, ok := state.turns[r.Cursor.TurnID]; !ok {
-		return nil, errors.New("checkpoint turn missing from index")
+		return errors.New("checkpoint turn missing from index")
 	}
 	for _, id := range r.Index.Responded {
 		if _, ok := state.turns[id]; !ok || id == r.Cursor.TurnID {
-			return nil, errors.New("checkpoint response has an invalid turn")
+			return errors.New("checkpoint response has an invalid turn")
+		}
+		if _, ok := state.respondedTurns[id]; ok {
+			return errors.New("duplicate checkpoint response")
 		}
 		state.respondedTurns[id] = struct{}{}
 	}
 	for _, c := range r.Index.Calls {
 		if _, ok := state.turns[c.Turn]; !ok || c.ID == "" {
-			return nil, errors.New("checkpoint call has an invalid turn or ID")
+			return errors.New("checkpoint call has an invalid turn or ID")
 		}
-		state.toolCallStatuses[toolCallStatusKey{turnID: c.Turn, callID: c.ID}] = struct{}{}
+		key := toolCallStatusKey{turnID: c.Turn, callID: c.ID}
+		if _, ok := state.toolCallStatuses[key]; ok {
+			return errors.New("duplicate checkpoint call")
+		}
+		state.toolCallStatuses[key] = struct{}{}
 	}
+	return nil
+}
+
+func (r checkpointRecord) restoreOperations(state *storedState) (map[operation.ID]struct{}, error) {
 	state.Operations = slices.Clone(r.Index.Operations)
 	for i, op := range state.Operations {
 		if err := validateOperation(op); err != nil {
@@ -117,17 +149,10 @@ func (r checkpointRecord) replay(tail io.Reader, size int64) (*Checkpoint, error
 		if _, ok := state.operationPositions[id]; !ok {
 			return nil, errors.New("outstanding operation missing from checkpoint")
 		}
+		if _, ok := pending[id]; ok {
+			return nil, errors.New("duplicate outstanding operation")
+		}
 		pending[id] = struct{}{}
 	}
-	state, n, err := decodeRecords(tail, state, nil)
-	if err != nil {
-		return nil, fmt.Errorf("checkpoint tail: %w", err)
-	}
-	if n != size {
-		return nil, errors.New("incomplete checkpoint tail")
-	}
-	return &Checkpoint{
-		Cursor: r.Cursor, Index: r.Index, Data: r.Data, Tail: state.Items,
-		Resume: state.resumeAfter(slices.Clip(r.Index.InputIDs), pending),
-	}, nil
+	return pending, nil
 }

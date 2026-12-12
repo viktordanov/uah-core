@@ -258,7 +258,7 @@ func (store *Store) SaveOperation(
 
 func (store *Store) Resume(ctx context.Context, id session.ID) (sessionstore.ResumeState, error) {
 	// Stat before reading, so that a write in between shows as a change.
-	file, statErr := os.Stat(store.sessionPath(id))
+	file, statErr := os.Lstat(store.sessionPath(id))
 	state, committedSize, err := store.readState(ctx, id)
 	if err != nil {
 		return sessionstore.ResumeState{}, err
@@ -322,7 +322,7 @@ func (store *Store) readState(
 	if err := context.Cause(ctx); err != nil {
 		return storedState{}, 0, err
 	}
-	file, err := os.Open(store.sessionPath(id))
+	file, _, err := openRegular(store.sessionPath(id), os.O_RDONLY)
 	if err != nil {
 		return storedState{}, 0, fmt.Errorf("read session %q: %w", id, err)
 	}
@@ -381,7 +381,7 @@ func (store *Store) releaseResumedItems(id session.ID) {
 // unchanged reports whether the session file is the one Resume decoded, and
 // forgets what Resume decoded when it is not.
 func (store *Store) unchanged(resumed *resumedSession) bool {
-	file, err := os.Stat(store.sessionPath(resumed.id))
+	file, err := os.Lstat(store.sessionPath(resumed.id))
 	if err == nil && os.SameFile(file, resumed.file) &&
 		file.Size() == resumed.file.Size() && file.ModTime().Equal(resumed.file.ModTime()) {
 		return true
@@ -516,7 +516,7 @@ func publishFile(directory, target string, data []byte) (err error) {
 }
 
 func appendFile(path string, committedSize int64, data []byte) (err error) {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	file, _, err := openRegular(path, os.O_WRONLY|os.O_APPEND)
 	if err != nil {
 		return fmt.Errorf("open session log for append: %w", err)
 	}

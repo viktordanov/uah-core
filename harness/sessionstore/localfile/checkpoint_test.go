@@ -9,6 +9,9 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/viktordanov/uah-core/harness/inbox"
 	"github.com/viktordanov/uah-core/harness/operation"
@@ -174,14 +177,17 @@ func TestCheckpointRejectsStaleAndIncompleteHistory(t *testing.T) {
 
 func TestCheckpointRejectsInternallyInconsistentIndex(t *testing.T) {
 	for name, mutate := range map[string]func(*checkpointRecord){
-		"sequence":        func(r *checkpointRecord) { r.Cursor.Sequence++ },
-		"unordered":       func(r *checkpointRecord) { r.Index.Offsets[2] = r.Index.Offsets[1] },
-		"past end":        func(r *checkpointRecord) { r.Index.Offsets[4] = r.Cursor.Offset },
-		"duplicate turn":  func(r *checkpointRecord) { r.Index.Turns[0] = r.Index.Turns[1] },
-		"wrong turn":      func(r *checkpointRecord) { r.Index.Responded[0] = r.Cursor.TurnID },
-		"unknown call":    func(r *checkpointRecord) { r.Index.Calls[0].Turn = "unknown" },
-		"bad operation":   func(r *checkpointRecord) { r.Index.Operations[0].Version = 0 },
-		"unknown pending": func(r *checkpointRecord) { r.Index.Pending[0] = "unknown" },
+		"sequence":           func(r *checkpointRecord) { r.Cursor.Sequence++ },
+		"unordered":          func(r *checkpointRecord) { r.Index.Offsets[2] = r.Index.Offsets[1] },
+		"past end":           func(r *checkpointRecord) { r.Index.Offsets[4] = r.Cursor.Offset },
+		"duplicate turn":     func(r *checkpointRecord) { r.Index.Turns[0] = r.Index.Turns[1] },
+		"wrong turn":         func(r *checkpointRecord) { r.Index.Responded[0] = r.Cursor.TurnID },
+		"unknown call":       func(r *checkpointRecord) { r.Index.Calls[0].Turn = "unknown" },
+		"bad operation":      func(r *checkpointRecord) { r.Index.Operations[0].Version = 0 },
+		"unknown pending":    func(r *checkpointRecord) { r.Index.Pending[0] = "unknown" },
+		"duplicate pending":  func(r *checkpointRecord) { r.Index.Pending = append(r.Index.Pending, r.Index.Pending[0]) },
+		"duplicate response": func(r *checkpointRecord) { r.Index.Responded = append(r.Index.Responded, r.Index.Responded[0]) },
+		"duplicate call":     func(r *checkpointRecord) { r.Index.Calls = append(r.Index.Calls, r.Index.Calls[0]) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, _, _ := checkpointSetup(t)
@@ -215,4 +221,130 @@ func TestCheckpointRejectsCursorThatIsNotATurn(t *testing.T) {
 	}
 	_, err = store.ReadCheckpoint(ctx, checkpointSession, "summary")
 	mustCheckpoint(t, err)
+}
+
+func TestCheckpointRejectsUnsafeSidecars(t *testing.T) {
+	for _, kind := range []string{"symlink", "fifo", "oversized"} {
+		t.Run(kind, func(t *testing.T) {
+			store, _, _ := checkpointSetup(t)
+			side := store.checkpointPath(checkpointSession)
+			original := side + ".saved"
+			mustCheckpoint(t, os.Rename(side, original))
+			switch kind {
+			case "symlink":
+				// Even a target with a fully valid envelope must be ignored.
+				mustCheckpoint(t, os.Symlink(original, side))
+			case "fifo":
+				mustCheckpoint(t, unix.Mkfifo(side, 0600))
+			case "oversized":
+				mustCheckpoint(t, os.WriteFile(side, nil, 0600))
+				mustCheckpoint(t, os.Truncate(side, maxCheckpointBytes+1))
+			}
+			if kind == "oversized" {
+				if _, err := readCheckpointFile(side); err == nil {
+					t.Fatal("read an oversized sidecar before decoding")
+				}
+			}
+			read := make(chan error, 1)
+			go func() {
+				_, err := store.ReadCheckpoint(t.Context(), checkpointSession, "summary")
+				read <- err
+			}()
+			select {
+			case err := <-read:
+				if err == nil {
+					t.Fatal("accepted unsafe sidecar")
+				}
+			case <-time.After(2 * time.Second):
+				// Unblock a regressed FIFO reader before reporting failure.
+				if kind == "fifo" {
+					if f, err := os.OpenFile(side, os.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
+						_ = f.Close()
+					}
+				}
+				t.Fatal("reading a disposable checkpoint blocked resume")
+			}
+			resumed, err := store.Resume(t.Context(), checkpointSession)
+			mustCheckpoint(t, err)
+			if len(resumed.Operations) != 1 {
+				t.Fatal("full replay lost an open operation")
+			}
+		})
+	}
+}
+
+func TestCheckpointSizeLimitDoesNotReplaceGoodSnapshot(t *testing.T) {
+	store, cursor, _ := checkpointSetup(t)
+	ctx := t.Context()
+	err := store.SaveCheckpoint(ctx, checkpointSession, cursor, "large", func([]sessionstore.Item) (jsontext.Value, error) {
+		data := bytes.Repeat([]byte{'x'}, maxCheckpointBytes+1)
+		data[0], data[len(data)-1] = '"', '"'
+		return data, nil
+	})
+	if err == nil {
+		t.Fatal("accepted oversized projection")
+	}
+	_, err = store.ReadCheckpoint(ctx, checkpointSession, "summary")
+	mustCheckpoint(t, err)
+}
+
+func TestCheckpointRejectsLogRedirect(t *testing.T) {
+	store, cursor, _ := checkpointSetup(t)
+	ctx := t.Context()
+	cp, err := store.ReadCheckpoint(ctx, checkpointSession, "summary")
+	mustCheckpoint(t, err)
+	path := store.sessionPath(checkpointSession)
+	saved := path + ".saved"
+	mustCheckpoint(t, os.Rename(path, saved))
+	mustCheckpoint(t, os.Symlink(saved, path))
+	if cp.Current(path) {
+		t.Fatal("a link to the original file passed the handoff guard")
+	}
+	_, err = store.ReadCheckpoint(ctx, checkpointSession, "summary")
+	if err == nil {
+		t.Fatal("restored from a redirected session")
+	}
+	if err = store.SaveCheckpoint(ctx, checkpointSession, cursor, "summary", encodeRecovery); err == nil {
+		t.Fatal("checkpointed a redirected session")
+	}
+	if _, err = store.CheckpointItems(ctx, cp, []sessionstore.Sequence{1}); err == nil {
+		t.Fatal("read selected records from a redirected session")
+	}
+	if _, err = store.Resume(ctx, checkpointSession); err == nil {
+		t.Fatal("full replay accepted a redirected session")
+	}
+	if err = store.AppendModelResponse(ctx, checkpointSession, validResponse("turn-2")); err == nil {
+		t.Fatal("reused the cached write head on a redirected session")
+	}
+	st, err := os.Stat(saved)
+	mustCheckpoint(t, err)
+	if st.Size() != cursor.Offset {
+		t.Fatal("the target of the link was changed")
+	}
+}
+
+func TestCheckpointRejectsSessionPipe(t *testing.T) {
+	store, _, _ := checkpointSetup(t)
+	path := store.sessionPath(checkpointSession)
+	mustCheckpoint(t, os.Rename(path, path+".saved"))
+	mustCheckpoint(t, unix.Mkfifo(path, 0600))
+	ready := make(chan error, 1)
+	go func() {
+		_, err := store.ReadCheckpoint(t.Context(), checkpointSession, "summary")
+		if err != nil {
+			_, err = store.Resume(t.Context(), checkpointSession)
+		}
+		ready <- err
+	}()
+	select {
+	case err := <-ready:
+		if err == nil {
+			t.Fatal("accepted a named pipe as a session")
+		}
+	case <-time.After(2 * time.Second):
+		if f, err := os.OpenFile(path, os.O_RDWR|unix.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+		t.Fatal("reading a session blocked on a named pipe")
+	}
 }

@@ -38,6 +38,11 @@ type Checkpoint struct {
 
 const checkpointVersion = 1
 
+// A checkpoint is a disposable optimization. Never let a corrupt sidecar
+// allocate in proportion to an arbitrary file size. Large projections
+// continue to use full replay.
+const maxCheckpointBytes = 8 << 20
+
 type checkpointRecord struct {
 	Version int
 	Session session.Session
@@ -77,16 +82,12 @@ func (store *Store) SaveCheckpoint(ctx context.Context, id session.ID, cursor Cu
 	if cursor.Sequence == 0 || cursor.Offset <= 0 || cursor.TurnID == "" || key == "" || encode == nil {
 		return errors.New("incomplete checkpoint boundary")
 	}
-	file, err := os.Open(store.sessionPath(id))
+	file, st, err := openRegular(store.sessionPath(id), os.O_RDONLY)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	st, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if !st.Mode().IsRegular() || cursor.Offset > st.Size() || fileIdentity(st) == "" {
+	if cursor.Offset > st.Size() || fileIdentity(st) == "" {
 		return errors.New("invalid checkpoint source")
 	}
 	// A summary may have raced a group commit. Its prefix must already
@@ -114,6 +115,9 @@ func (store *Store) SaveCheckpoint(ctx context.Context, id session.ID, cursor Cu
 	if err != nil {
 		return err
 	}
+	if len(data) > maxCheckpointBytes {
+		return errors.New("checkpoint data exceeds size limit")
+	}
 	record := checkpointRecord{
 		Version: checkpointVersion, Session: state.Snapshot.Session, Source: fileIdentity(st),
 		Digest: hex.EncodeToString(h.Sum(nil)), Key: key, Cursor: cursor, Index: index, Data: data,
@@ -122,12 +126,18 @@ func (store *Store) SaveCheckpoint(ctx context.Context, id session.ID, cursor Cu
 	if err != nil {
 		return fmt.Errorf("encode checkpoint: %w", err)
 	}
+	if len(body) > maxCheckpointBytes {
+		return errors.New("checkpoint record exceeds size limit")
+	}
 	encoded, err := json.Marshal(checkpointEnvelope{Checksum: checksum(body), Record: body})
 	if err != nil {
 		return fmt.Errorf("seal checkpoint: %w", err)
 	}
 	if err := context.Cause(ctx); err != nil {
 		return err
+	}
+	if len(encoded) > maxCheckpointBytes {
+		return errors.New("sealed checkpoint exceeds size limit")
 	}
 	return publishFile(store.directory, store.checkpointPath(id), encoded)
 }
@@ -146,17 +156,13 @@ func (store *Store) ReadCheckpoint(ctx context.Context, id session.ID, key strin
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.Open(store.sessionPath(id))
+	file, st, err := openRegular(store.sessionPath(id), os.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	st, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
 	cursor := record.Cursor
-	if !st.Mode().IsRegular() || record.Source == "" || fileIdentity(st) != record.Source || st.Size() < cursor.Offset {
+	if record.Source == "" || fileIdentity(st) != record.Source || st.Size() < cursor.Offset {
 		return nil, errors.New("checkpoint log was replaced or truncated")
 	}
 	// Stream the digest instead of allocating or decoding the prefix.
@@ -185,13 +191,18 @@ func (store *Store) ReadCheckpoint(ctx context.Context, id session.ID, key strin
 
 // Current must still hold when the caller takes over the append path.
 func (c *Checkpoint) Current(path string) bool {
-	st, err := os.Stat(path)
-	return err == nil && c.File != nil && os.SameFile(st, c.File) && st.Size() == c.File.Size() && st.ModTime().Equal(c.File.ModTime())
+	st, err := os.Lstat(path)
+	return err == nil && c.matches(st)
+}
+
+func (c *Checkpoint) matches(st os.FileInfo) bool {
+	return c != nil && c.File != nil && st.Mode().IsRegular() && os.SameFile(st, c.File) &&
+		st.Size() == c.File.Size() && st.ModTime().Equal(c.File.ModTime())
 }
 
 func (store *Store) readCheckpointRecord(id session.ID, key string) (checkpointRecord, error) {
 	var record checkpointRecord
-	data, err := os.ReadFile(store.checkpointPath(id))
+	data, err := readCheckpointFile(store.checkpointPath(id))
 	if err != nil {
 		return record, err
 	}
@@ -210,4 +221,26 @@ func (store *Store) readCheckpointRecord(id session.ID, key string) (checkpointR
 		return record, errors.New("checkpoint version, summary or session mismatch")
 	}
 	return record, nil
+}
+
+// Open before checking the size, without following a link or blocking on
+// a named pipe. Keep the read bounded even if another writer grows the file.
+func readCheckpointFile(path string) ([]byte, error) {
+	file, info, err := openRegular(path, os.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if info.Size() <= 0 || info.Size() > maxCheckpointBytes {
+		return nil, errors.New("invalid checkpoint file or size")
+	}
+	data := make([]byte, info.Size())
+	if _, err := io.ReadFull(file, data); err != nil {
+		return nil, err
+	}
+	after, err := file.Stat()
+	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		return nil, errors.New("checkpoint changed during read")
+	}
+	return data, nil
 }

@@ -14,7 +14,10 @@ asynchronous and durable:
   `localfile.Store.SaveCheckpoint` to atomically save a versioned prefix
   keyed to that summary. `ReadCheckpoint` verifies the session, file
   identity, prefix digest and checksum, then replays only complete tail
-  records. On any miss, use `Resume`. The session log remains authoritative.
+  records. Both files must be regular files. On Unix the store refuses
+  symlinks at either filename. A checkpoint over 8 MiB, a damaged
+  checkpoint or an oversized projection falls back to ordinary replay.
+  On any miss, use `Resume`. The session log remains authoritative.
 - **Checkpoint recovery.** `coordinator.Dependencies.RequestContext` can
   capture a request's durable cursor before dispatch. `coordinator.Reconstruct`
   renders the recorded prefix without submitting work. Pass its projected

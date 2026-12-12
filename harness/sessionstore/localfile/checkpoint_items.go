@@ -16,19 +16,22 @@ import (
 // The caller supplies a validated checkpoint from ReadCheckpoint. Invalid
 // positions, concurrent writes and changed records require full replay.
 func (store *Store) CheckpointItems(ctx context.Context, cp *Checkpoint, sequences []sessionstore.Sequence) ([]sessionstore.Item, error) {
+	if cp == nil {
+		return nil, errors.New("missing checkpoint")
+	}
 	id := cp.Resume.Snapshot.Session.ID
 	if err := validateSessionID(id); err != nil {
 		return nil, err
 	}
 	path := store.sessionPath(id)
-	if !cp.Current(path) {
-		return nil, errors.New("session changed since checkpoint read")
-	}
-	f, err := os.Open(path)
+	f, info, err := openRegular(path, os.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if !cp.matches(info) {
+		return nil, errors.New("session changed since checkpoint read")
+	}
 	r := bufio.NewReader(f)
 	items := make([]sessionstore.Item, 0, len(sequences))
 	for _, seq := range sequences {

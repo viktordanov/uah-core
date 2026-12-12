@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func fileIdentity(info os.FileInfo) string {
@@ -13,4 +15,8 @@ func fileIdentity(info os.FileInfo) string {
 		return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
 	}
 	return ""
+}
+
+func openLocal(path string, flag int) (*os.File, error) {
+	return os.OpenFile(path, flag|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 }
