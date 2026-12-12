@@ -86,7 +86,7 @@ func (store *Store) SaveCheckpoint(ctx context.Context, id session.ID, cursor Cu
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer closeCheckpointReader(file)
 	if cursor.Offset > st.Size() || fileIdentity(st) == "" {
 		return errors.New("invalid checkpoint source")
 	}
@@ -160,7 +160,7 @@ func (store *Store) ReadCheckpoint(ctx context.Context, id session.ID, key strin
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer closeCheckpointReader(file)
 	cursor := record.Cursor
 	if record.Source == "" || fileIdentity(st) != record.Source || st.Size() < cursor.Offset {
 		return nil, errors.New("checkpoint log was replaced or truncated")
@@ -230,7 +230,7 @@ func readCheckpointFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer closeCheckpointReader(file)
 	if info.Size() <= 0 || info.Size() > maxCheckpointBytes {
 		return nil, errors.New("invalid checkpoint file or size")
 	}
@@ -243,4 +243,10 @@ func readCheckpointFile(path string) ([]byte, error) {
 		return nil, errors.New("checkpoint changed during read")
 	}
 	return data, nil
+}
+
+// These descriptors never write. Only read and explicit sync errors
+// affect whether the checkpoint can be used or published.
+func closeCheckpointReader(file *os.File) {
+	_ = file.Close()
 }
