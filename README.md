@@ -23,7 +23,11 @@ asynchronous and durable:
   renders the recorded prefix without submitting work. Pass its projected
   `Recovery` and the store's outstanding operations to the new coordinator.
   A completed tool status takes effect even if a crash interrupts the
-  following operation marker.
+  following operation marker. If translating a call can trigger side
+  effects before its first status, set `Dependencies.UnrecordedCallError`
+  and persist the response before starting those effects. Recovery then
+  records this error for each restored call without a status, even one
+  that never started. By default the coordinator schedules such calls.
 - **Responses client.** One client for the OpenAI Responses API and compatible
   providers (OpenAI, the ChatGPT Codex backend, OpenRouter, Fireworks, Ollama).
   It encodes the selected input variants directly and supports custom tools

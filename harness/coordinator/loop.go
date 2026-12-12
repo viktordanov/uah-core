@@ -113,7 +113,7 @@ func (current *coordinator) Run(ctx context.Context) error {
 
 	inboxOutput := current.dependencies.Inbox.Output()
 	operationUpdates := current.dependencies.Operations.Updates()
-	statuses, err := current.scheduleToolCalls(ctx)
+	statuses, err := current.resumeToolCalls(ctx)
 	if err != nil {
 		return err
 	}
@@ -978,17 +978,21 @@ func (current *coordinator) scheduleToolCall(
 		Status:     status,
 		Operations: operations,
 	}
-	item, err := current.addItemToLocalState(sessionstore.Item{
-		Kind: sessionstore.ItemToolCallStatus,
-		Data: toolCallStatus,
-	})
-	if err != nil {
-		return sessionstore.ToolCallStatus{}, err
-	}
-	if err := current.storeItemInSessionStore(ctx, item); err != nil {
+	if err := current.recordToolCallStatus(ctx, toolCallStatus); err != nil {
 		return sessionstore.ToolCallStatus{}, err
 	}
 	return toolCallStatus, nil
+}
+
+func (current *coordinator) recordToolCallStatus(ctx context.Context, status sessionstore.ToolCallStatus) error {
+	item, err := current.addItemToLocalState(sessionstore.Item{
+		Kind: sessionstore.ItemToolCallStatus,
+		Data: status,
+	})
+	if err != nil {
+		return err
+	}
+	return current.storeItemInSessionStore(ctx, item)
 }
 
 func (current *toolCallContext) Submit(spec operation.Spec) operation.ID {
@@ -1027,14 +1031,7 @@ func (current *coordinator) reconcileToolCalls(
 			Status:     *call.status,
 			Operations: operations,
 		}
-		item, err := current.addItemToLocalState(sessionstore.Item{
-			Kind: sessionstore.ItemToolCallStatus,
-			Data: status,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if err := current.storeItemInSessionStore(ctx, item); err != nil {
+		if err := current.recordToolCallStatus(ctx, status); err != nil {
 			return nil, err
 		}
 		if _, exists := current.state.toolCalls[key]; !exists {

@@ -1,9 +1,11 @@
 package coordinator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/viktordanov/uah-core/harness/contextbuilder"
 	"github.com/viktordanov/uah-core/harness/inbox"
@@ -97,6 +99,35 @@ func Reconstruct(ctx context.Context, items []sessionstore.Item, builder context
 		seed.Calls = append(seed.Calls, open)
 	}
 	return seed, nil
+}
+
+// resumeToolCalls runs once, after both the prefix and tail have been
+// restored. A recorded status already owns its call, including any
+// outstanding operations. Only calls missing their first status are
+// ambiguous. Record their errors in stable order so even a second crash
+// partway through this batch yields the same model input.
+func (current *coordinator) resumeToolCalls(ctx context.Context) ([]sessionstore.ToolCallStatus, error) {
+	message := current.dependencies.UnrecordedCallError
+	if message == "" {
+		return current.scheduleToolCalls(ctx)
+	}
+	var interrupted []sessionstore.ToolCallStatus
+	for key, call := range current.state.toolCalls {
+		if call.status == nil {
+			interrupted = append(interrupted, sessionstore.ToolCallStatus{
+				TurnID: key.turnID, CallID: key.callID, Status: tool.ErrorStatus(message, 0),
+			})
+		}
+	}
+	slices.SortFunc(interrupted, func(a, b sessionstore.ToolCallStatus) int {
+		return cmp.Or(cmp.Compare(a.TurnID, b.TurnID), cmp.Compare(a.CallID, b.CallID))
+	})
+	for _, status := range interrupted {
+		if err := current.recordToolCallStatus(ctx, status); err != nil {
+			return nil, err
+		}
+	}
+	return interrupted, nil
 }
 
 func (current *coordinator) recoverPrefix(seed *Recovery) error {

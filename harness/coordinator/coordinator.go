@@ -22,6 +22,11 @@ type Dependencies struct {
 	// Recovery, when present, supplies a validated prefix. Restored
 	// still describes outstanding operations through the end of the log.
 	Recovery *Recovery
+	// UnrecordedCallError, when nonempty, finishes restored calls that
+	// have no recorded status with this error. Use it when translation
+	// can have effects before the first status is saved. The default
+	// schedules those calls normally. Fresh responses are unaffected.
+	UnrecordedCallError string
 	// RequestContext can attach the just-committed log cursor before
 	// dispatch, while no later inputs or turns have been written.
 	RequestContext func(context.Context, session.TurnID) context.Context
