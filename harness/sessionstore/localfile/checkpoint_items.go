@@ -28,7 +28,7 @@ func (store *Store) CheckpointItems(ctx context.Context, cp *Checkpoint, sequenc
 	if err != nil {
 		return nil, err
 	}
-	defer closeCheckpointReader(f)
+	defer closeReader(f)
 	if !cp.matches(info) {
 		return nil, errors.New("session changed since checkpoint read")
 	}

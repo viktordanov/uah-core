@@ -326,7 +326,7 @@ func (store *Store) readState(
 	if err != nil {
 		return storedState{}, 0, fmt.Errorf("read session %q: %w", id, err)
 	}
-	defer file.Close()
+	defer closeReader(file)
 	state, committedSize, err := decodeRecords(file, storedState{}, nil)
 	if err != nil {
 		return storedState{}, 0, fmt.Errorf("read session %q: %w", id, err)

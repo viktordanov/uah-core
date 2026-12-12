@@ -20,3 +20,9 @@ func openRegular(path string, flags int) (*os.File, os.FileInfo, error) {
 	}
 	return nil, nil, err
 }
+
+// Files opened read-only have no buffered writes to flush. Readers
+// already report read failures and check any explicit sync separately.
+func closeReader(file *os.File) {
+	_ = file.Close()
+}
