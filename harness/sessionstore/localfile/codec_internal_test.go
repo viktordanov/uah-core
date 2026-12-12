@@ -786,3 +786,10 @@ func decodeLogByType(encoded []byte) (storedState, int64, error) {
 	}
 	return value, committedSize, nil
 }
+
+// The two-pass reference decoder retains whole records.
+type decodedRecord struct {
+	Type      recordType
+	Item      itemRecord
+	Operation operation.Operation
+}

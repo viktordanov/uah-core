@@ -1,10 +1,13 @@
 package localfile
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"io"
+	"math"
 
 	"github.com/viktordanov/uah-core/harness/inbox"
 	"github.com/viktordanov/uah-core/harness/operation"
@@ -57,12 +60,6 @@ type recordFields struct {
 	operationRecord
 }
 
-type decodedRecord struct {
-	Type      recordType
-	Item      itemRecord
-	Operation operation.Operation
-}
-
 // recordData is a record's data: from its line's one-pass decode when that
 // succeeded, else decoded by the record type's own fields. Only the one-pass
 // decode fails on a field of another record type with a value wrong for it.
@@ -113,19 +110,40 @@ func encodeInitialLog(value session.Session, items []sessionstore.Item) ([]byte,
 }
 
 func decodeLog(encoded []byte) (storedState, int64, error) {
-	lastNewline := bytes.LastIndexByte(encoded, '\n')
-	if lastNewline < 0 {
-		return storedState{}, 0, fmt.Errorf("session log has no committed records")
-	}
-	committedSize := int64(lastNewline + 1)
-	lines := bytes.Split(encoded[:committedSize], []byte{'\n'})
-	lines = lines[:len(lines)-1]
+	return decodeRecords(bytes.NewReader(encoded), storedState{}, nil)
+}
 
-	var value storedState
-	records := make([]decodedRecord, 0, len(lines))
-	itemCount := 0
+// committedLine yields only complete records. A final unterminated
+// fragment is ignored by ordinary replay and invalidates a checkpoint
+// whose expected size extends into it.
+func committedLine(data []byte, atEOF bool) (int, []byte, error) {
+	if end := bytes.IndexByte(data, '\n'); end >= 0 {
+		return end + 1, data[:end], nil
+	}
+	if atEOF {
+		return len(data), nil, nil
+	}
+	return 0, nil, nil
+}
+
+// decodeRecords decodes a complete log or its tail after a validated
+// checkpoint. The same sequence and state-machine checks apply to both.
+// A fork changes ownership of the prefix and requires a complete replay.
+func decodeRecords(reader io.Reader, value storedState, offsets *[]int64) (storedState, int64, error) {
+	tail := value.Snapshot.Session.ID != ""
+	scanner := bufio.NewScanner(reader)
+	scanner.Split(committedLine)
+	scanner.Buffer(make([]byte, 0, 64<<10), math.MaxInt)
+	// Stream the bytes while retaining decoded records only. A later
+	// fork marker can still change ownership of earlier items.
+	var records []recordLine
+	itemCount := int(value.itemSequence)
 	inheritedItemCount := 0
-	for lineIndex, line := range lines {
+	var offset int64
+	for lineIndex := 0; scanner.Scan(); lineIndex++ {
+		line := scanner.Bytes()
+		start := offset
+		offset += int64(len(line)) + 1
 		var one recordLine
 		decoded := json.Unmarshal(line, &one) == nil && one.Data != nil
 		var record logRecord
@@ -139,7 +157,7 @@ func decodeLog(encoded []byte) (storedState, int64, error) {
 		}
 		switch record.Type {
 		case recordSession:
-			if lineIndex != 0 {
+			if tail || lineIndex != 0 {
 				return storedState{}, 0, fmt.Errorf("session record must be first")
 			}
 			header, err := recordData(decoded, one.Data.sessionRecord, record.Data)
@@ -162,7 +180,7 @@ func decodeLog(encoded []byte) (storedState, int64, error) {
 			}
 			value = newStoredState(header.Session.ID, header.Session.CreatedAt)
 		case recordItem:
-			if lineIndex == 0 {
+			if !tail && lineIndex == 0 {
 				return storedState{}, 0, fmt.Errorf("session record must be first")
 			}
 			itemValue, err := recordData(decoded, one.Data.itemRecord, record.Data)
@@ -189,24 +207,40 @@ func decodeLog(encoded []byte) (storedState, int64, error) {
 				)
 			}
 			itemCount++
+			if offsets != nil {
+				*offsets = append(*offsets, start)
+			}
 			if itemValue.Item.Kind == sessionstore.ItemFork {
+				if tail {
+					return storedState{}, 0, fmt.Errorf("cannot resume across a fork")
+				}
 				inheritedItemCount = itemCount
 			}
-			records = append(records, decodedRecord{Type: recordItem, Item: itemValue})
+			one.Data.itemRecord = itemValue
+			records = append(records, recordLine{Type: recordItem, Data: one.Data})
 		case recordOperation:
-			if lineIndex == 0 {
+			if !tail && lineIndex == 0 {
 				return storedState{}, 0, fmt.Errorf("session record must be first")
 			}
 			update, err := recordData(decoded, one.Data.operationRecord, record.Data)
 			if err != nil {
 				return storedState{}, 0, fmt.Errorf("decode operation record: %w", err)
 			}
-			records = append(records, decodedRecord{
-				Type: recordOperation, Operation: update.Operation,
-			})
+			one.Data.operationRecord = update
+			records = append(records, recordLine{Type: recordOperation, Data: one.Data})
 		default:
 			return storedState{}, 0, fmt.Errorf("unsupported record type %q", record.Type)
 		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return storedState{}, 0, fmt.Errorf("read session records: %w", err)
+	}
+	if offset == 0 && !tail {
+		return storedState{}, 0, fmt.Errorf("session log has no committed records")
+	}
+	if count := itemCount - int(value.itemSequence); count > 0 {
+		value.Items = make([]sessionstore.Item, 0, count)
 	}
 
 	replayedItems := 0
@@ -216,13 +250,13 @@ func decodeLog(encoded []byte) (storedState, int64, error) {
 			itemIndex := replayedItems
 			replayedItems++
 			if itemIndex < inheritedItemCount {
-				if len(record.Item.Operations) != 0 {
+				if len(record.Data.Operations) != 0 {
 					return storedState{}, 0, fmt.Errorf("inherited item %d initializes operations", itemIndex)
 				}
-				value.inheritItem(record.Item.Item)
+				value.inheritItem(record.Data.Item)
 				continue
 			}
-			if err := replayItem(&value, record.Item); err != nil {
+			if err := replayItem(&value, record.Data.itemRecord); err != nil {
 				return storedState{}, 0, fmt.Errorf("apply item %d: %w", itemIndex, err)
 			}
 		case recordOperation:
@@ -232,12 +266,12 @@ func decodeLog(encoded []byte) (storedState, int64, error) {
 					recordIndex+2,
 				)
 			}
-			if err := value.saveOperation(record.Operation); err != nil {
+			if err := value.saveOperation(record.Data.Operation); err != nil {
 				return storedState{}, 0, fmt.Errorf("apply operation record: %w", err)
 			}
 		}
 	}
-	return value, committedSize, nil
+	return value, offset, nil
 }
 
 func replayItem(state *storedState, record itemRecord) error {

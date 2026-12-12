@@ -19,11 +19,17 @@ type Dependencies struct {
 	SessionID             session.ID
 	Inbox                 *inbox.Inbox
 	Restored              sessionstore.ResumeState
-	Sessions              sessionstore.Store
-	ContextBuilder        contextbuilder.Builder
-	LLM                   llm.Adapter
-	Tools                 tool.Registry
-	Operations            operation.Manager
+	// Recovery, when present, supplies a validated prefix. Restored
+	// still describes outstanding operations through the end of the log.
+	Recovery *Recovery
+	// RequestContext can attach the just-committed log cursor before
+	// dispatch, while no later inputs or turns have been written.
+	RequestContext func(context.Context, session.TurnID) context.Context
+	Sessions       sessionstore.Store
+	ContextBuilder contextbuilder.Builder
+	LLM            llm.Adapter
+	Tools          tool.Registry
+	Operations     operation.Manager
 	// Wake tunes when finished tool calls wake the model. Its zero value
 	// keeps the default: after the grace period, each result wakes it.
 	Wake WakePolicy

@@ -322,11 +322,12 @@ func (store *Store) readState(
 	if err := context.Cause(ctx); err != nil {
 		return storedState{}, 0, err
 	}
-	encoded, err := os.ReadFile(store.sessionPath(id))
+	file, err := os.Open(store.sessionPath(id))
 	if err != nil {
 		return storedState{}, 0, fmt.Errorf("read session %q: %w", id, err)
 	}
-	state, committedSize, err := decodeLog(encoded)
+	defer file.Close()
+	state, committedSize, err := decodeRecords(file, storedState{}, nil)
 	if err != nil {
 		return storedState{}, 0, fmt.Errorf("read session %q: %w", id, err)
 	}

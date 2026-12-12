@@ -10,11 +10,23 @@ asynchronous and durable:
 - **Durable operations.** Tool calls become serializable, versioned operations
   that an operation manager runs and that survive a crash or a resume.
 - **Session store.** Append-only, versioned session files that can be resumed
-  and forked.
+  and forked. Hosts with a durable summary can use
+  `localfile.Store.SaveCheckpoint` to atomically save a versioned prefix
+  keyed to that summary. `ReadCheckpoint` verifies the session, file
+  identity, prefix digest and checksum, then replays only complete tail
+  records. On any miss, use `Resume`. The session log remains authoritative.
+- **Checkpoint recovery.** `coordinator.Dependencies.RequestContext` can
+  capture a request's durable cursor before dispatch. `coordinator.Reconstruct`
+  renders the recorded prefix without submitting work. Pass its projected
+  `Recovery` and the store's outstanding operations to the new coordinator.
+  A completed tool status takes effect even if a crash interrupts the
+  following operation marker.
 - **Responses client.** One client for the OpenAI Responses API and compatible
   providers (OpenAI, the ChatGPT Codex backend, OpenRouter, Fireworks, Ollama).
-  It encodes request history once and reuses it across requests, and it
-  supports custom tools with free-form input.
+  It encodes the selected input variants directly and supports custom tools
+  with free-form input. An optional `responsesapi.InputCache` shares a
+  previous request prefix across clients. It keeps up to 24 MiB of
+  encoded input and 16,384 fixed-size keys. `Clear` releases that memory.
 - **Responses WebSocket.** `responsesapi.WebSocketTransport` is an
   `http.RoundTripper` for the client that sends each request over one
   WebSocket, as Codex does with the ChatGPT backend, and answers with the

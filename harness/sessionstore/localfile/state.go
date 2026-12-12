@@ -284,8 +284,13 @@ func (head *sessionHead) saveOperation(value operation.Operation) error {
 }
 
 func (state storedState) resume() sessionstore.ResumeState {
-	externalInputIDs := make([]inbox.ID, 0)
-	pending := make(map[operation.ID]struct{})
+	return state.resumeAfter([]inbox.ID{}, make(map[operation.ID]struct{}))
+}
+
+// resumeAfter folds the new input IDs and operation snapshots over the
+// checkpoint. A terminal operation record without its final tool status
+// still needs to reach the coordinator.
+func (state storedState) resumeAfter(externalInputIDs []inbox.ID, pending map[operation.ID]struct{}) sessionstore.ResumeState {
 	for _, item := range state.Items {
 		switch item.Kind {
 		case sessionstore.ItemInput:
@@ -306,7 +311,10 @@ func (state storedState) resume() sessionstore.ResumeState {
 	var operations []operation.Operation
 	for _, value := range state.Operations {
 		_, unrecorded := pending[value.ID]
-		if !terminalOperationStatus(value.Status) || unrecorded {
+		// Every operation is initialized by a status. Its terminal
+		// status may reach the disk before a smaller operation marker.
+		// Resuming the previous ready state then would run it twice.
+		if unrecorded {
 			operations = append(operations, value)
 		}
 	}

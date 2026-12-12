@@ -529,6 +529,9 @@ func (current *coordinator) requestModelResponse(
 	}
 
 	requestContext, cancel := context.WithCancel(ctx)
+	if bind := current.dependencies.RequestContext; bind != nil {
+		requestContext = bind(requestContext, turn.ID)
+	}
 	current.cancelModel = cancel
 	current.state.callModel = false
 	go func() {
@@ -655,6 +658,12 @@ func (current *coordinator) restore(ctx context.Context) error {
 
 func (current *coordinator) loadHistory(ctx context.Context) error {
 	after := sessionstore.BeforeFirst
+	if seed := current.dependencies.Recovery; seed != nil {
+		if err := current.recoverPrefix(seed); err != nil {
+			return err
+		}
+		after = seed.After
+	}
 	for {
 		page, err := current.dependencies.Sessions.Items(
 			ctx,
