@@ -22,8 +22,8 @@ import (
 const sessionFileSuffix = ".session.jsonl"
 
 type cachedWriteState struct {
-	head          sessionHead
-	committedSize int64
+	head sessionHead
+	file os.FileInfo
 }
 
 // resumedSession is what Resume decoded, with the file it decoded it from.
@@ -257,6 +257,10 @@ func (store *Store) SaveOperation(
 }
 
 func (store *Store) Resume(ctx context.Context, id session.ID) (sessionstore.ResumeState, error) {
+	// A previous run's append position must not win over the log we
+	// are about to read, even if the new read fails.
+	store.evictCachedWriteState(id)
+	store.evictResumedState(id)
 	// Stat before reading, so that a write in between shows as a change.
 	file, statErr := os.Lstat(store.sessionPath(id))
 	state, committedSize, err := store.readState(ctx, id)
@@ -382,8 +386,7 @@ func (store *Store) releaseResumedItems(id session.ID) {
 // forgets what Resume decoded when it is not.
 func (store *Store) unchanged(resumed *resumedSession) bool {
 	file, err := os.Lstat(store.sessionPath(resumed.id))
-	if err == nil && os.SameFile(file, resumed.file) &&
-		file.Size() == resumed.file.Size() && file.ModTime().Equal(resumed.file.ModTime()) {
+	if err == nil && sameLog(file, resumed.file) {
 		return true
 	}
 	store.evictResumedState(resumed.id)
@@ -413,14 +416,12 @@ func (store *Store) loadWriteState(
 		return head, committedSize, nil
 	}
 	if head, committedSize, ok := store.takeResumedHead(id); ok {
-		store.putCachedWriteState(id, head, committedSize)
 		return head, committedSize, nil
 	}
 	state, committedSize, err := store.readState(ctx, id)
 	if err != nil {
 		return sessionHead{}, 0, err
 	}
-	store.putCachedWriteState(id, state.sessionHead, committedSize)
 	return state.sessionHead, committedSize, nil
 }
 
@@ -465,12 +466,22 @@ func (store *Store) getCachedWriteState(id session.ID) (sessionHead, int64, bool
 	if !ok {
 		return sessionHead{}, 0, false
 	}
-	return cached.head, cached.committedSize, true
+	file, err := os.Lstat(store.sessionPath(id))
+	if err != nil || !sameLog(file, cached.file) {
+		store.evictCachedWriteState(id)
+		return sessionHead{}, 0, false
+	}
+	return cached.head, cached.file.Size(), true
 }
 
 func (store *Store) putCachedWriteState(id session.ID, head sessionHead, committedSize int64) {
+	file, err := os.Lstat(store.sessionPath(id))
+	if err != nil || !file.Mode().IsRegular() || file.Size() != committedSize {
+		store.evictCachedWriteState(id)
+		return
+	}
 	store.writeStateCacheMutex.Lock()
-	store.writeStateCache[id] = cachedWriteState{head: head, committedSize: committedSize}
+	store.writeStateCache[id] = cachedWriteState{head: head, file: file}
 	store.writeStateCacheMutex.Unlock()
 }
 
@@ -516,7 +527,7 @@ func publishFile(directory, target string, data []byte) (err error) {
 }
 
 func appendFile(path string, committedSize int64, data []byte) (err error) {
-	file, _, err := openRegular(path, os.O_WRONLY|os.O_APPEND)
+	file, info, err := openRegular(path, os.O_WRONLY|os.O_APPEND)
 	if err != nil {
 		return fmt.Errorf("open session log for append: %w", err)
 	}
@@ -525,8 +536,16 @@ func appendFile(path string, committedSize int64, data []byte) (err error) {
 			err = errors.Join(err, fmt.Errorf("close session log: %w", closeErr))
 		}
 	}()
-	if err := file.Truncate(committedSize); err != nil {
-		return fmt.Errorf("discard incomplete session record: %w", err)
+	if info.Size() < committedSize {
+		return fmt.Errorf("session log shorter than committed size %d", committedSize)
+	}
+	if info.Size() > committedSize {
+		if err := checkIncompleteTail(path, info, committedSize); err != nil {
+			return fmt.Errorf("verify incomplete session record: %w", err)
+		}
+		if err := file.Truncate(committedSize); err != nil {
+			return fmt.Errorf("discard incomplete session record: %w", err)
+		}
 	}
 	if _, err := file.Write(data); err != nil {
 		return fmt.Errorf("append session record: %w", err)

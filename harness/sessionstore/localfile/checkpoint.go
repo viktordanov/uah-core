@@ -196,8 +196,7 @@ func (c *Checkpoint) Current(path string) bool {
 }
 
 func (c *Checkpoint) matches(st os.FileInfo) bool {
-	return c != nil && c.File != nil && st.Mode().IsRegular() && os.SameFile(st, c.File) &&
-		st.Size() == c.File.Size() && st.ModTime().Equal(c.File.ModTime())
+	return c != nil && sameLog(st, c.File)
 }
 
 func (store *Store) readCheckpointRecord(id session.ID, key string) (checkpointRecord, error) {
