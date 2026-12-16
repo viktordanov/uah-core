@@ -18,6 +18,12 @@ asynchronous and durable:
   symlinks at either filename. A checkpoint over 8 MiB, a damaged
   checkpoint or an oversized projection falls back to ordinary replay.
   On any miss, use `Resume`. The session log remains authoritative.
+  Hold the session lock across a write. A subsequent `Resume` invalidates
+  earlier append positions. Hosts with their own sync policy can use
+  `localfile.NewLogEncoder` to write the same records into a buffer or
+  staged file and `localfile.CommittedSize` to locate the last complete
+  line. The host validates, flushes and publishes the records. Discard
+  staged output after an encoding error.
 - **Checkpoint recovery.** `coordinator.Dependencies.RequestContext` can
   capture a request's durable cursor before dispatch. `coordinator.Reconstruct`
   renders the recorded prefix without submitting work. Pass its projected
@@ -28,18 +34,35 @@ asynchronous and durable:
   and persist the response before starting those effects. Recovery then
   records this error for each restored call without a status, even one
   that never started. By default the coordinator schedules such calls.
+  The standalone runner enables the conservative behavior. It also calls
+  `operation.RecoverShell` on restored shell operations before dispatch.
+  It saves an unknown outcome when the process may already have started.
+  Captured output and terminal results remain usable. The coordinator
+  keeps the first terminal result until the entire call finishes, then
+  releases the operation data. A tool needs its own durable receipt to
+  distinguish a lost acknowledgement from a call that never ran.
 - **Responses client.** One client for the OpenAI Responses API and compatible
   providers (OpenAI, the ChatGPT Codex backend, OpenRouter, Fireworks, Ollama).
+  `clients.DefaultProviders` supplies endpoint defaults and provider
+  features. Each host selects its clients, model limits and policy.
   It encodes the selected input variants directly and supports custom tools
   with free-form input. An optional `responsesapi.InputCache` shares a
   previous request prefix across clients. It keeps up to 24 MiB of
-  encoded input and 16,384 fixed-size keys. `Clear` releases that memory.
+  encoded input and 16,384 fixed-size keys. `Clear` drops the cache's
+  references. HTTP retries read the same immutable parts independently
+  using `primitives.RemoteClient.SendRequestWithBody`. A trace takes a
+  contiguous copy of the exact request. Middleware can still replace the body.
 - **Responses WebSocket.** `responsesapi.WebSocketTransport` is an
   `http.RoundTripper` for the client that sends each request over one
   WebSocket, as Codex does with the ChatGPT backend, and answers with the
   server's events as an SSE stream. A request that extends the last one,
   with the same fields and the last input and output first, sends only its
-  new input with `previous_response_id`. Any other request, the first on a
+  new input with `previous_response_id`. The connection holds ordinary
+  input items by reference until it closes or replaces that continuation.
+  For requests over 24 MiB or 16,384 items it stores a SHA-256 digest of
+  the length-prefixed input and the item count instead. The request
+  fields and response items are compared separately.
+  Any other request, the first on a
   new connection, and one after a response that did not complete send the
   whole input. A request while another is in flight goes over HTTP, and so
   does every request after a 426 to the upgrade or three WebSocket failures
