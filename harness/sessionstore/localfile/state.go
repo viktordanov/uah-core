@@ -262,8 +262,11 @@ func validateStatusOperationReferences(
 	return nil
 }
 
+// saveOperation receives either a fully validated SaveOperation argument or
+// a record from the strict JSON decoder. Both already checked the embedded
+// JSON. Recheck the state transition without scanning all output bytes again.
 func (head *sessionHead) saveOperation(value operation.Operation) error {
-	if err := validateOperation(value); err != nil {
+	if err := validateOperationHeader(value); err != nil {
 		return err
 	}
 	index, exists := head.operationPositions[value.ID]
@@ -427,7 +430,7 @@ func (head *sessionHead) resetOwnedState() {
 	head.operationPositions = make(map[operation.ID]int)
 }
 
-func validateOperation(value operation.Operation) error {
+func validateOperationHeader(value operation.Operation) error {
 	if value.ID == "" {
 		return fmt.Errorf("operation ID is empty")
 	}
@@ -446,6 +449,13 @@ func validateOperation(value operation.Operation) error {
 		operation.StatusCanceled:
 	default:
 		return fmt.Errorf("operation %q has unsupported status %q", value.ID, value.Status)
+	}
+	return nil
+}
+
+func validateOperation(value operation.Operation) error {
+	if err := validateOperationHeader(value); err != nil {
+		return err
 	}
 	if value.State != nil && !value.State.IsValid() {
 		return fmt.Errorf("operation %q state is not valid JSON", value.ID)

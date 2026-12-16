@@ -284,3 +284,81 @@ func readAllItems(t *testing.T, store *Store, id session.ID) []sessionstore.Item
 		after = page.NextAfter
 	}
 }
+
+// A long-lived store may have a cached write head from an earlier run.
+// Resume must replace it even if the previous writer was this store.
+func TestResumeSupersedesEarlierWriteHead(t *testing.T) {
+	dir := t.TempDir()
+	first, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = session.ID("reopened")
+	if _, err := first.Create(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	appendInput := func(store *Store, key inbox.ID) {
+		t.Helper()
+		if err := store.AppendInput(t.Context(), id, inbox.Input{
+			ID: key, Kind: inbox.InputExternal, Payload: jsontext.Value(`"ok"`),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendInput(first, "one")
+	appendInput(second, "two")
+	if _, err := first.Resume(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAllItems(t, first, id); len(got) != 2 {
+		t.Fatalf("resume saw %d inputs, want 2", len(got))
+	}
+	appendInput(first, "three")
+	// The same rule holds for an append between runs without an explicit
+	// Resume. Both stores now have a cached head.
+	appendInput(second, "four")
+	appendInput(first, "five")
+	var ids []inbox.ID
+	for _, item := range readAllItems(t, first, id) {
+		ids = append(ids, item.Data.(inbox.Input).ID)
+	}
+	if !reflect.DeepEqual(ids, []inbox.ID{"one", "two", "three", "four", "five"}) {
+		t.Fatalf("after resumed append got inputs %q", ids)
+	}
+}
+
+func TestAppendDiscardsOnlyAnIncompleteTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	const start = "first\n"
+	const next = "second\n"
+	for _, tc := range []struct {
+		name, tail string
+		wantError  bool
+	}{
+		{"complete", "other\n", true},
+		{"complete before partial", "other\n" + strings.Repeat("x", 8192), true},
+		{"partial", strings.Repeat("x", 8192), false},
+		{"clean", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(start+tc.tail), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := appendFile(path, int64(len(start)), []byte(next))
+			if (err != nil) != tc.wantError {
+				t.Fatalf("append error = %v, want error %v", err, tc.wantError)
+			}
+			want := start + next
+			if tc.wantError {
+				want = start + tc.tail
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Fatalf("unexpected file after append: %d bytes, err = %v", len(got), err)
+			}
+		})
+	}
+}

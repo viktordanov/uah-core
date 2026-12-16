@@ -72,43 +72,6 @@ func recordData[T any](decoded bool, value T, data jsontext.Value) (T, error) {
 	return own, err
 }
 
-func encodeInitialLog(value session.Session, items []sessionstore.Item) ([]byte, error) {
-	if err := validateSessionID(value.ID); err != nil {
-		return nil, err
-	}
-
-	encoded, err := encodeRecord(recordSession, sessionRecord{
-		Version: formatVersion,
-		Session: value,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("encode session: %w", err)
-	}
-
-	for index, item := range items {
-		if item.Sequence != sessionstore.Sequence(index+1) {
-			return nil, fmt.Errorf("item %d has non-contiguous sequence %d", index, item.Sequence)
-		}
-		if item.RecordedAt.IsZero() {
-			return nil, fmt.Errorf("item %d recorded time is zero", index)
-		}
-
-		record := itemRecord{Item: item}
-		if item.Kind == sessionstore.ItemToolCallStatus {
-			status := item.Data.(sessionstore.ToolCallStatus)
-			record.Operations = status.Operations
-			status.Operations = nil
-			record.Item.Data = status
-		}
-		line, err := encodeRecord(recordItem, record)
-		if err != nil {
-			return nil, fmt.Errorf("encode item %d: %w", index, err)
-		}
-		encoded = append(encoded, line...)
-	}
-	return encoded, nil
-}
-
 func decodeLog(encoded []byte) (storedState, int64, error) {
 	return decodeRecords(bytes.NewReader(encoded), storedState{}, nil)
 }
@@ -297,11 +260,7 @@ func replayItem(state *storedState, record itemRecord) error {
 }
 
 func encodeRecord(kind recordType, value any) ([]byte, error) {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	encoded, err := json.Marshal(logRecord{Type: kind, Data: data})
+	encoded, err := json.Marshal(envelope{Type: kind, Data: value})
 	if err != nil {
 		return nil, err
 	}

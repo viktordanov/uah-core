@@ -7,6 +7,7 @@ import (
 
 	"github.com/viktordanov/uah-core/harness/inbox"
 	"github.com/viktordanov/uah-core/harness/session"
+	"github.com/viktordanov/uah-core/internal/itemdata"
 )
 
 type itemJSON Item
@@ -18,16 +19,30 @@ func (item Item) MarshalJSON() ([]byte, error) {
 	return json.Marshal(itemJSON(item))
 }
 
-func (item *Item) UnmarshalJSON(encoded []byte) error {
-	var decoded struct {
-		itemJSON
-		Data jsontext.Value
-	}
-	if err := json.Unmarshal(encoded, &decoded); err != nil {
+// MarshalJSONTo streams nested items into the enclosing record.
+func (item Item) MarshalJSONTo(out *jsontext.Encoder) error {
+	if err := item.validateData(); err != nil {
 		return err
 	}
+	return json.MarshalEncode(out, itemJSON(item))
+}
 
-	data, err := decodeItemData(decoded.Kind, decoded.Data)
+func (item *Item) UnmarshalJSON(encoded []byte) error {
+	// The v2 decoder selects UnmarshalJSONFrom over this legacy method.
+	return json.Unmarshal(encoded, item)
+}
+
+func (item *Item) UnmarshalJSONFrom(in *jsontext.Decoder) error {
+	var decoded struct {
+		itemJSON
+		Data itemdata.Payload[ItemKind]
+	}
+	decoded.Data.Tag = &decoded.Kind
+	decoded.Data.Decode = decodeItemData
+	if err := json.UnmarshalDecode(in, &decoded); err != nil {
+		return err
+	}
+	data, err := decoded.Data.Value()
 	if err != nil {
 		return err
 	}
@@ -68,20 +83,20 @@ func (item Item) validateData() error {
 	return nil
 }
 
-func decodeItemData(kind ItemKind, encoded jsontext.Value) (any, error) {
-	if encoded.Kind() == jsontext.KindNull {
+func decodeItemData(kind ItemKind, in *jsontext.Decoder) (any, error) {
+	if in.PeekKind() == jsontext.KindNull {
 		return nil, fmt.Errorf("%s data must not be null", kind)
 	}
 	switch kind {
 	case ItemFork:
 		var value Fork
-		if err := json.Unmarshal(encoded, &value); err != nil {
+		if err := json.UnmarshalDecode(in, &value); err != nil {
 			return nil, fmt.Errorf("decode fork data: %w", err)
 		}
 		return value, nil
 	case ItemInput:
 		var value inbox.Input
-		if err := json.Unmarshal(encoded, &value); err != nil {
+		if err := json.UnmarshalDecode(in, &value); err != nil {
 			return nil, fmt.Errorf("decode input data: %w", err)
 		}
 		if err := value.Validate(); err != nil {
@@ -90,19 +105,19 @@ func decodeItemData(kind ItemKind, encoded jsontext.Value) (any, error) {
 		return value, nil
 	case ItemTurn:
 		var value session.Turn
-		if err := json.Unmarshal(encoded, &value); err != nil {
+		if err := json.UnmarshalDecode(in, &value); err != nil {
 			return nil, fmt.Errorf("decode turn data: %w", err)
 		}
 		return value, nil
 	case ItemModelResponse:
 		var value ModelResponse
-		if err := json.Unmarshal(encoded, &value); err != nil {
+		if err := json.UnmarshalDecode(in, &value); err != nil {
 			return nil, fmt.Errorf("decode model response data: %w", err)
 		}
 		return value, nil
 	case ItemToolCallStatus:
 		var value ToolCallStatus
-		if err := json.Unmarshal(encoded, &value); err != nil {
+		if err := json.UnmarshalDecode(in, &value); err != nil {
 			return nil, fmt.Errorf("decode tool-call status data: %w", err)
 		}
 		return value, nil

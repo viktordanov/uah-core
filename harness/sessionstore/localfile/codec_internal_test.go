@@ -23,6 +23,14 @@ import (
 	"github.com/viktordanov/uah-core/harness/tool"
 )
 
+func encodeInitialLog(value session.Session, items []sessionstore.Item) ([]byte, error) {
+	var out bytes.Buffer
+	if err := NewLogEncoder(&out).initial(value, items); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
 func TestEncodeInitialLogRejectsInvalidState(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -191,6 +199,12 @@ func TestDecodeLogFoldsOperationUpdates(t *testing.T) {
 	if len(state.Operations) != 1 || state.Operations[0].Status != operation.StatusAwaiting ||
 		string(state.Operations[0].State) != `{"step":2}` {
 		t.Fatalf("operations = %#v", state.Operations)
+	}
+	for _, bad := range []string{`{"step":2,"step":3}`, `{"step":?}`} {
+		corrupt := bytes.Replace(encoded, updated.State, []byte(bad), 1)
+		if _, _, err := decodeLog(corrupt); err == nil {
+			t.Fatalf("accepted malformed operation state %s", bad)
+		}
 	}
 }
 

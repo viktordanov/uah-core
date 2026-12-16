@@ -2,9 +2,11 @@
 package localfile
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,8 +24,8 @@ import (
 const sessionFileSuffix = ".session.jsonl"
 
 type cachedWriteState struct {
-	head          sessionHead
-	committedSize int64
+	head sessionHead
+	file os.FileInfo
 }
 
 // resumedSession is what Resume decoded, with the file it decoded it from.
@@ -257,6 +259,10 @@ func (store *Store) SaveOperation(
 }
 
 func (store *Store) Resume(ctx context.Context, id session.ID) (sessionstore.ResumeState, error) {
+	// A previous run's append position must not win over the log we
+	// are about to read, even if the new read fails.
+	store.evictCachedWriteState(id)
+	store.evictResumedState(id)
 	// Stat before reading, so that a write in between shows as a change.
 	file, statErr := os.Lstat(store.sessionPath(id))
 	state, committedSize, err := store.readState(ctx, id)
@@ -382,8 +388,7 @@ func (store *Store) releaseResumedItems(id session.ID) {
 // forgets what Resume decoded when it is not.
 func (store *Store) unchanged(resumed *resumedSession) bool {
 	file, err := os.Lstat(store.sessionPath(resumed.id))
-	if err == nil && os.SameFile(file, resumed.file) &&
-		file.Size() == resumed.file.Size() && file.ModTime().Equal(resumed.file.ModTime()) {
+	if err == nil && sameLog(file, resumed.file) {
 		return true
 	}
 	store.evictResumedState(resumed.id)
@@ -413,28 +418,41 @@ func (store *Store) loadWriteState(
 		return head, committedSize, nil
 	}
 	if head, committedSize, ok := store.takeResumedHead(id); ok {
-		store.putCachedWriteState(id, head, committedSize)
 		return head, committedSize, nil
 	}
 	state, committedSize, err := store.readState(ctx, id)
 	if err != nil {
 		return sessionHead{}, 0, err
 	}
-	store.putCachedWriteState(id, state.sessionHead, committedSize)
 	return state.sessionHead, committedSize, nil
 }
 
 func (store *Store) publishInitialState(state storedState) error {
-	store.evictResumedState(state.Snapshot.Session.ID)
-	encoded, err := encodeInitialLog(state.Snapshot.Session, state.Items)
+	id := state.Snapshot.Session.ID
+	store.evictResumedState(id)
+	var size int64
+	err := publishWith(store.directory, store.sessionPath(id), func(file io.Writer) error {
+		// A new session writes a single small header. Only forks need buffering.
+		var out *bufio.Writer
+		if len(state.Items) != 0 {
+			out = bufio.NewWriterSize(file, 64<<10)
+			file = out
+		}
+		enc := NewLogEncoder(file)
+		if err := enc.initial(state.Snapshot.Session, state.Items); err != nil {
+			return err
+		}
+		size = enc.out.OutputOffset()
+		if out != nil {
+			return out.Flush()
+		}
+		return nil
+	})
 	if err != nil {
+		store.evictCachedWriteState(id)
 		return err
 	}
-	if err := publishFile(store.directory, store.sessionPath(state.Snapshot.Session.ID), encoded); err != nil {
-		store.evictCachedWriteState(state.Snapshot.Session.ID)
-		return err
-	}
-	store.putCachedWriteState(state.Snapshot.Session.ID, state.sessionHead, int64(len(encoded)))
+	store.putCachedWriteState(id, state.sessionHead, size)
 	return nil
 }
 
@@ -465,12 +483,22 @@ func (store *Store) getCachedWriteState(id session.ID) (sessionHead, int64, bool
 	if !ok {
 		return sessionHead{}, 0, false
 	}
-	return cached.head, cached.committedSize, true
+	file, err := os.Lstat(store.sessionPath(id))
+	if err != nil || !sameLog(file, cached.file) {
+		store.evictCachedWriteState(id)
+		return sessionHead{}, 0, false
+	}
+	return cached.head, cached.file.Size(), true
 }
 
 func (store *Store) putCachedWriteState(id session.ID, head sessionHead, committedSize int64) {
+	file, err := os.Lstat(store.sessionPath(id))
+	if err != nil || !file.Mode().IsRegular() || file.Size() != committedSize {
+		store.evictCachedWriteState(id)
+		return
+	}
 	store.writeStateCacheMutex.Lock()
-	store.writeStateCache[id] = cachedWriteState{head: head, committedSize: committedSize}
+	store.writeStateCache[id] = cachedWriteState{head: head, file: file}
 	store.writeStateCacheMutex.Unlock()
 }
 
@@ -488,7 +516,18 @@ func sessionFilename(id session.ID) string {
 	return string(id) + sessionFileSuffix
 }
 
-func publishFile(directory, target string, data []byte) (err error) {
+func publishFile(directory, target string, data []byte) error {
+	return publishWith(directory, target, bytesWriter(data))
+}
+
+func bytesWriter(data []byte) func(io.Writer) error {
+	return func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	}
+}
+
+func publishWith(directory, target string, write func(io.Writer) error) (err error) {
 	temporary, err := os.CreateTemp(directory, ".session-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temporary session file: %w", err)
@@ -504,7 +543,7 @@ func publishFile(directory, target string, data []byte) (err error) {
 		}
 	}()
 
-	if err := persistTemporary(temporary, data); err != nil {
+	if err := persistTemporary(temporary, write); err != nil {
 		return err
 	}
 
@@ -516,7 +555,7 @@ func publishFile(directory, target string, data []byte) (err error) {
 }
 
 func appendFile(path string, committedSize int64, data []byte) (err error) {
-	file, _, err := openRegular(path, os.O_WRONLY|os.O_APPEND)
+	file, info, err := openRegular(path, os.O_WRONLY|os.O_APPEND)
 	if err != nil {
 		return fmt.Errorf("open session log for append: %w", err)
 	}
@@ -525,8 +564,16 @@ func appendFile(path string, committedSize int64, data []byte) (err error) {
 			err = errors.Join(err, fmt.Errorf("close session log: %w", closeErr))
 		}
 	}()
-	if err := file.Truncate(committedSize); err != nil {
-		return fmt.Errorf("discard incomplete session record: %w", err)
+	if info.Size() < committedSize {
+		return fmt.Errorf("session log shorter than committed size %d", committedSize)
+	}
+	if info.Size() > committedSize {
+		if err := checkIncompleteTail(path, info, committedSize); err != nil {
+			return fmt.Errorf("verify incomplete session record: %w", err)
+		}
+		if err := file.Truncate(committedSize); err != nil {
+			return fmt.Errorf("discard incomplete session record: %w", err)
+		}
 	}
 	if _, err := file.Write(data); err != nil {
 		return fmt.Errorf("append session record: %w", err)
@@ -537,13 +584,13 @@ func appendFile(path string, committedSize int64, data []byte) (err error) {
 	return nil
 }
 
-func persistTemporary(file *os.File, data []byte) (err error) {
+func persistTemporary(file *os.File, write func(io.Writer) error) (err error) {
 	defer func() {
 		if closeErr := file.Close(); closeErr != nil {
 			err = errors.Join(err, fmt.Errorf("close temporary session file: %w", closeErr))
 		}
 	}()
-	if _, err := file.Write(data); err != nil {
+	if err := write(file); err != nil {
 		return fmt.Errorf("write temporary session file: %w", err)
 	}
 	if err := file.Sync(); err != nil {
