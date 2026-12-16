@@ -45,7 +45,13 @@ func TestExchangeRetriesHeaderTimeout(t *testing.T) {
 
 func TestExchangeBoundsConnectionFailures(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Read the entire request before closing. A close with unread data
+		// can send a TCP reset instead of the EOF this test exercises.
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+			return
+		}
 		calls.Add(1)
 		connection, _, err := http.NewResponseController(w).Hijack()
 		if err != nil {
