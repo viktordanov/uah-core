@@ -63,6 +63,7 @@ func webSocketPayload(body io.ReadCloser) (*requestPayload, error) {
 
 func (p *requestPayload) webSocketRequest() (wsRequest, error) {
 	r, err := parseWSRequest(p.envelope)
+	r.size = p.size
 	if len(p.input) != 0 {
 		r.input = p.input
 	}
