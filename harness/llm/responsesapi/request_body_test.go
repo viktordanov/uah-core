@@ -13,6 +13,22 @@ import (
 	"github.com/viktordanov/uah-core/internal/openaiapi"
 )
 
+func requestBody(request llm.Request, promptCacheKey string, extensions map[string]jsontext.Value) ([]byte, error) {
+	input, err := requestInput(request.Input)
+	if err != nil {
+		return nil, err
+	}
+	return encodeRequestBody(request, input, promptCacheKey, extensions)
+}
+
+func encodeRequestBody(request llm.Request, input requestInputItems, key string, extensions map[string]jsontext.Value) ([]byte, error) {
+	body, err := prepareRequestBody(request, input, key, extensions)
+	if err != nil {
+		return nil, err
+	}
+	return body.bytes(), nil
+}
+
 func TestRequestBodyMatchesLegacyEncoding(t *testing.T) {
 	response, err := decodeResponse([]byte(`{
 		"id":"response-1","status":"completed","output":[
@@ -123,20 +139,12 @@ func TestRequestBodyFitsItsBuffer(t *testing.T) {
 	}
 	extensions := map[string]jsontext.Value{"provider": jsontext.Value(`{"sort":"throughput"}`)}
 	for _, current := range []map[string]jsontext.Value{nil, extensions} {
-		input, err := requestInput(request.Input)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tools, err := requestTools(request.Tools)
-		if err != nil {
-			t.Fatal(err)
-		}
 		body, err := requestBody(request, "cache-key", current)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := requestBuffer(input, tools).Cap(); cap(body) != want {
-			t.Fatalf("body capacity = %d, want the buffer's %d: the buffer grew", cap(body), want)
+		if cap(body) != len(body) {
+			t.Fatalf("materialized body capacity = %d, want exactly %d", cap(body), len(body))
 		}
 	}
 }

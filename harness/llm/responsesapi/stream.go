@@ -17,14 +17,14 @@ import (
 	"github.com/viktordanov/uah-core/harness/primitives"
 )
 
-func (adapter *adapter) exchange(ctx context.Context, body []byte, cacheKey string) (int, []byte, error) {
+func (adapter *adapter) exchange(ctx context.Context, body *requestPayload, cacheKey string) (int, []byte, error) {
 	events := make(chan primitives.PrimitiveEvent)
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return 0, nil, err
 		}
-		request := adapter.remoteRequest(body, cacheKey)
-		result := adapter.exchangeAttempt(ctx, request, events)
+		request := adapter.remoteRequest(cacheKey)
+		result := adapter.exchangeAttempt(ctx, request, body, events)
 		if !result.retry || attempt >= adapter.maxAttempts {
 			return result.status, result.body, result.err
 		}
@@ -59,8 +59,8 @@ type responseAttempt struct {
 	retry    bool
 }
 
-func (adapter *adapter) exchangeAttempt(ctx context.Context, request primitives.RemoteRequest, events chan primitives.PrimitiveEvent) responseAttempt {
-	adapter.remote.SendRequest(ctx, request, events)
+func (adapter *adapter) exchangeAttempt(ctx context.Context, request primitives.RemoteRequest, body *requestPayload, events chan primitives.PrimitiveEvent) responseAttempt {
+	adapter.remote.SendRequestWithBody(ctx, request, body.size, body.open, events)
 	var result responseAttempt
 	var state responseState
 	var streaming bool

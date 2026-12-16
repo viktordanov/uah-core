@@ -26,7 +26,7 @@ func TestAdapterRetryConfiguration(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client := newTestAdapterWithConfig(t, Config{Endpoint: "https://example.com/responses", MaxAttempts: test.limit}).(*adapter)
-			policy := client.remoteRequest(nil, "").RetryPolicy
+			policy := client.remoteRequest("").RetryPolicy
 			if client.maxAttempts != test.attempts || policy.MaxAttempts != 1 {
 				t.Fatalf("exchange attempts = %d, request default attempts = %d", client.maxAttempts, policy.MaxAttempts)
 			}

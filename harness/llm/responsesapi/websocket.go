@@ -174,30 +174,29 @@ func (t *WebSocketTransport) RoundTrip(req *http.Request) (*http.Response, error
 	t.inUse = true
 	t.mu.Unlock()
 
-	body, err := io.ReadAll(req.Body)
-	_ = req.Body.Close()
+	body, err := webSocketPayload(req.Body)
 	if err != nil {
 		t.release()
 
 		return nil, fmt.Errorf("read the request body: %w", err)
 	}
-	parsed, err := parseWSRequest(body)
+	parsed, err := body.webSocketRequest()
 	if err != nil {
 		t.release()
 		t.report(req, WebSocketSend{HTTP: true, Reason: SendUnreadable})
 
-		return t.HTTP.RoundTrip(withBody(req, body))
+		return t.HTTP.RoundTrip(body.replay(req))
 	}
 	resp, err := t.send(req, parsed)
 	switch {
 	case errors.Is(err, errUpgradeRequired):
 		t.report(req, WebSocketSend{HTTP: true, Reason: SendUpgradeRequired})
 
-		return t.HTTP.RoundTrip(withBody(req, body))
+		return t.HTTP.RoundTrip(body.replay(req))
 	case errors.Is(err, errClosed):
 		t.report(req, WebSocketSend{HTTP: true, Reason: SendClosed})
 
-		return t.HTTP.RoundTrip(withBody(req, body))
+		return t.HTTP.RoundTrip(body.replay(req))
 	}
 
 	return resp, err
@@ -1053,13 +1052,4 @@ func (e *wsError) response(req *http.Request) *http.Response {
 		Status: fmt.Sprintf("%d %s", e.Status, http.StatusText(e.Status)), StatusCode: e.Status, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
 		Header: h, Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)), Request: req,
 	}
-}
-
-// withBody is the request with its body again, to send over HTTP.
-func withBody(req *http.Request, body []byte) *http.Request {
-	clone := req.Clone(req.Context())
-	clone.Body, clone.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-	clone.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
-
-	return clone
 }

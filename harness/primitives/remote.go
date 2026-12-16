@@ -139,6 +139,22 @@ func (client *RemoteClient) SendRequest(
 	go runRemoteRequest(ctx, client.httpClient, request, events)
 }
 
+// SendRequestWithBody sends a replayable payload without requiring one
+// contiguous request.Body. For every attempt and redirect, open must return
+// a fresh independent reader with exactly size bytes. It replaces request.Body.
+// As with http.Request.GetBody, the transport may still be closing an earlier
+// reader. A size of zero sends no body and never calls open.
+func (client *RemoteClient) SendRequestWithBody(
+	ctx context.Context,
+	request RemoteRequest,
+	size int64,
+	open func() (io.ReadCloser, error),
+	events chan<- PrimitiveEvent,
+) {
+	request.Body = nil
+	go runRemoteRequestBody(ctx, client.httpClient, request, size, open, events)
+}
+
 func newRemoteHTTPClient() *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   30 * time.Second,
@@ -162,6 +178,20 @@ func runRemoteRequest(
 	request RemoteRequest,
 	events chan<- PrimitiveEvent,
 ) {
+	data := request.Body
+	runRemoteRequestBody(ctx, client, request, int64(len(data)), func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	}, events)
+}
+
+func runRemoteRequestBody(
+	ctx context.Context,
+	client *http.Client,
+	request RemoteRequest,
+	size int64,
+	open func() (io.ReadCloser, error),
+	events chan<- PrimitiveEvent,
+) {
 	baseRequest, err := prepareRemoteRequest(request)
 	if err != nil {
 		sendRemoteTerminalEvent(events, remoteFailure(request, err))
@@ -171,22 +201,36 @@ func runRemoteRequest(
 		sendRemoteTerminalEvent(events, remoteCanceled(request))
 		return
 	}
+	if size < 0 || (size > 0 && open == nil) {
+		sendRemoteTerminalEvent(events, remoteFailure(request, errors.New("send remote request: invalid body size or opener")))
+		return
+	}
+	if size > 0 {
+		baseRequest.ContentLength = size
+		baseRequest.GetBody = func() (io.ReadCloser, error) {
+			body, err := open()
+			if err == nil && body == nil {
+				err = errors.New("nil body")
+			}
+			return body, err
+		}
+	}
 
 	for attempt := 1; attempt <= request.RetryPolicy.MaxAttempts; attempt++ {
+		var payload io.ReadCloser = http.NoBody
+		if size > 0 {
+			payload, err = baseRequest.GetBody()
+			if err != nil {
+				sendRemoteTerminalEvent(events, remoteFailure(request, fmt.Errorf("open remote request body: %w", err)))
+				return
+			}
+		}
 		attemptContext, idleTimeout := newRemoteResponseIdleTimer(
 			ctx,
 			request.ResponseIdleTimeout,
 		)
 		httpRequest := baseRequest.Clone(attemptContext)
-		if len(request.Body) == 0 {
-			httpRequest.Body = http.NoBody
-		} else {
-			httpRequest.ContentLength = int64(len(request.Body))
-			httpRequest.Body = newRemoteRequestBody(request.Body)
-			httpRequest.GetBody = func() (io.ReadCloser, error) {
-				return newRemoteRequestBody(request.Body), nil
-			}
-		}
+		httpRequest.Body = payload
 
 		response, attemptErr := client.Do(httpRequest)
 		streamFailed := false
@@ -374,10 +418,6 @@ func sendRemoteOutput(
 			Data:    data,
 		},
 	})
-}
-
-func newRemoteRequestBody(body []byte) io.ReadCloser {
-	return io.NopCloser(bytes.NewReader(body))
 }
 
 type remoteResponseIdleTimer struct {

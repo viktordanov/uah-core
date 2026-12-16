@@ -1,31 +1,20 @@
 package responsesapi
 
 import (
-	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/viktordanov/uah-core/harness/llm"
 	"github.com/viktordanov/uah-core/internal/openaiapi"
 )
 
-func requestBody(request llm.Request, promptCacheKey string, extensions map[string]jsontext.Value) ([]byte, error) {
-	input, err := requestInput(request.Input)
-	if err != nil {
-		return nil, err
-	}
-	return encodeRequestBody(request, input, promptCacheKey, extensions)
-}
-
-func encodeRequestBody(
+func prepareRequestBody(
 	request llm.Request,
 	input requestInputItems,
 	promptCacheKey string,
 	extensions map[string]jsontext.Value,
-) ([]byte, error) {
+) (*requestPayload, error) {
 	tools, err := requestTools(request.Tools)
 	if err != nil {
 		return nil, err
@@ -72,31 +61,30 @@ func encodeRequestBody(
 		params.Tools = &tools
 	}
 	if len(extensions) != 0 {
-		return extendRequestBody(params, input, tools, extensions)
+		return extendRequestBody(params, input, extensions)
 	}
 	if len(input) != 0 {
-		// The placeholder is encoded from the items directly, so the history
-		// is not copied into an intermediate union value first.
+		// A nonempty placeholder keeps omitempty from dropping the field.
+		// Its encoder records the insertion point for the input items.
 		params.Input = &openaiapi.InputParam{}
 	}
 	var pos inputPosition
-	body := requestBuffer(input, tools)
-	if err := json.MarshalWrite(body, params, json.Deterministic(true), json.WithMarshalers(
+	body, err := json.Marshal(params, json.Deterministic(true), json.WithMarshalers(
 		json.MarshalToFunc(func(encoder *jsontext.Encoder, _ openaiapi.InputParam) error {
 			return pos.MarshalJSONTo(encoder)
 		}),
-	)); err != nil {
+	))
+	if err != nil {
 		return nil, fmt.Errorf("encode response request: %w", err)
 	}
-	return input.fill(body.Bytes(), pos)
+	return newRequestPayload(body, pos, input)
 }
 
 func extendRequestBody(
 	params openaiapi.CreateResponse,
 	input requestInputItems,
-	tools openaiapi.ToolsArray,
 	extensions map[string]jsontext.Value,
-) ([]byte, error) {
+) (*requestPayload, error) {
 	body, err := json.Marshal(params, json.Deterministic(true))
 	if err != nil {
 		return nil, fmt.Errorf("encode response request: %w", err)
@@ -122,19 +110,15 @@ func extendRequestBody(
 		}
 		fields[name] = value
 	}
-	extended := requestBuffer(input, tools)
-	if err := json.MarshalWrite(extended, fields, json.Deterministic(true)); err != nil {
+	extended, err := json.Marshal(fields, json.Deterministic(true))
+	if err != nil {
 		return nil, fmt.Errorf("encode response request: %w", err)
 	}
-	return input.fill(extended.Bytes(), pos)
+	return newRequestPayload(extended, pos, input)
 }
 
-// requestInputItems holds validated, deterministic JSON from
-// requestInputItem only. The encoder writes the request envelope once,
-// including a one-item array at the actual input field. The sentinel
-// keeps omitempty from dropping it. Filling
-// that array avoids parsing the already encoded history a second time.
-type requestInputItems []jsontext.Value
+// Only requestInputItem produces these validated, deterministic JSON values.
+type requestInputItems [][]byte
 
 type inputPosition int
 
@@ -147,48 +131,6 @@ func (pos *inputPosition) MarshalJSONTo(enc *jsontext.Encoder) error {
 		return err
 	}
 	return enc.WriteToken(jsontext.EndArray)
-}
-
-func (items requestInputItems) fill(body []byte, pos inputPosition) ([]byte, error) {
-	if len(items) == 0 {
-		return body, nil
-	}
-	if pos <= 0 || int(pos)+1 >= len(body) || body[pos-1] != '[' || body[pos] != '0' || body[pos+1] != ']' {
-		return nil, errors.New("missing request input array")
-	}
-	extra := len(items) - 2 // separators, less the sentinel
-	for _, item := range items {
-		extra += len(item)
-	}
-	end := len(body)
-	body = slices.Grow(body, extra)[:end+extra]
-	start := int(pos)
-	copy(body[start+extra+1:], body[start+1:end])
-	for i, item := range items {
-		if i != 0 {
-			body[start] = ','
-			start++
-		}
-		start += copy(body[start:], item)
-	}
-	return body, nil
-}
-
-// requestBuffer returns an empty buffer that holds the request without
-// growing, since a large history would otherwise be copied each time the
-// buffer grows.
-func requestBuffer(input requestInputItems, tools openaiapi.ToolsArray) *bytes.Buffer {
-	size, history := 4<<10, 0
-	for _, item := range input {
-		history += len(item) + len(",")
-	}
-	for _, tool := range tools {
-		encoded, _ := tool.MarshalJSON()
-		size += len(encoded) + len(",")
-	}
-	// An encoder writing to a bytes.Buffer grows it whenever less than a
-	// quarter of the written length remains available.
-	return bytes.NewBuffer(make([]byte, 0, history+size+size/4))
 }
 
 func requestInput(items []llm.Item) (requestInputItems, error) {
