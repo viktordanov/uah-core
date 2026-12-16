@@ -45,29 +45,27 @@ func (translator *translator) TranslateResult(
 	status tool.CallStatus,
 	operations []operation.Operation,
 ) (llm.ToolResult, error) {
-	if status.Error != "" {
-		if len(operations) != 0 {
-			return llm.ToolResult{}, fmt.Errorf("bash tool call %q has both a validation error and operations", callID)
-		}
-		return llm.ToolResult{CallID: callID, Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: "Error: " + status.Error}}}, nil
-	}
-	if len(operations) != 1 {
-		return llm.ToolResult{}, fmt.Errorf("bash tool call %q has %d operations, want 1", callID, len(operations))
-	}
-
-	output, err := translateOperationResult(callID, operations[0])
-	if err != nil {
-		return llm.ToolResult{}, err
-	}
-	return llm.ToolResult{CallID: callID, Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: output}}}, nil
+	result, _, err := TranslateResult(callID, status, operations)
+	return result, err
 }
 
-func translateOperationResult(
-	callID string,
-	current operation.Operation,
-) (string, error) {
+// TranslateResult renders the standard Bash result and returns the decoded
+// state for hosts that add context such as sandbox hints. Validation errors
+// have no operation and return a zero state. Only the result is model-visible.
+func TranslateResult(callID string, status tool.CallStatus, operations []operation.Operation) (llm.ToolResult, operation.ShellState, error) {
+	if status.Error != "" {
+		if len(operations) != 0 {
+			return llm.ToolResult{}, operation.ShellState{}, fmt.Errorf("bash tool call %q has both a validation error and operations", callID)
+		}
+		return llm.ToolResult{CallID: callID, Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: "Error: " + status.Error}}}, operation.ShellState{}, nil
+	}
+	if len(operations) != 1 {
+		return llm.ToolResult{}, operation.ShellState{}, fmt.Errorf("bash tool call %q has %d operations, want 1", callID, len(operations))
+	}
+
+	current := operations[0]
 	if current.Type != operation.TypeShell {
-		return "", fmt.Errorf(
+		return llm.ToolResult{}, operation.ShellState{}, fmt.Errorf(
 			"bash tool call %q operation %q has type %q, want %q",
 			callID,
 			current.ID,
@@ -78,8 +76,16 @@ func translateOperationResult(
 
 	state, err := operation.DecodeShellState(current)
 	if err != nil {
-		return "", fmt.Errorf("decode Bash operation %q state: %w", current.ID, err)
+		return llm.ToolResult{}, operation.ShellState{}, fmt.Errorf("decode Bash operation %q state: %w", current.ID, err)
 	}
+	output, err := renderOperation(callID, current, state)
+	if err != nil {
+		return llm.ToolResult{}, operation.ShellState{}, err
+	}
+	return llm.ToolResult{CallID: callID, Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: output}}}, state, nil
+}
+
+func renderOperation(callID string, current operation.Operation, state operation.ShellState) (string, error) {
 	switch current.Status {
 	case operation.StatusReady, operation.StatusAwaiting, operation.StatusCanceling:
 		return "Command is still running.", nil

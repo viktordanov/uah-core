@@ -202,15 +202,24 @@ func TestTranslatorTranslatesShellOperationResults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := translator.TranslateResult("call-1", tool.CallStatus{}, []operation.Operation{{
+			ops := []operation.Operation{{
 				ID:      "operation-1",
 				Type:    operation.TypeShell,
 				Version: operation.VersionShell, MaxOutputLength: operation.DefaultMaxOutputLength,
 				Status: test.status,
 				State:  state,
-			}})
+			}}
+			result, err := translator.TranslateResult("call-1", tool.CallStatus{}, ops)
 			if err != nil {
 				t.Fatal(err)
+			}
+			wantState, err := operation.DecodeShellState(ops[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			withState, decoded, err := bash.TranslateResult("call-1", tool.CallStatus{}, ops)
+			if err != nil || !reflect.DeepEqual(decoded, wantState) || !reflect.DeepEqual(result, withState) {
+				t.Fatalf("translated state or result changed: %+v, %+v, %v", decoded, withState, err)
 			}
 			if result.CallID != "call-1" {
 				t.Fatalf("call ID = %q", result.CallID)

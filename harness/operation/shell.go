@@ -169,8 +169,17 @@ func shellOperationState(current Operation) (ShellState, error) {
 }
 
 func DecodeShellState(current Operation) (ShellState, error) {
+	var state ShellState
+	err := decodeShellState(current, &state)
+	if err != nil {
+		return ShellState{}, err
+	}
+	return state, nil
+}
+
+func decodeShellState(current Operation, dst any) error {
 	if current.Type != TypeShell {
-		return ShellState{}, fmt.Errorf(
+		return fmt.Errorf(
 			"advance shell operation %q: unsupported type %q: %w",
 			current.ID,
 			current.Type,
@@ -178,7 +187,7 @@ func DecodeShellState(current Operation) (ShellState, error) {
 		)
 	}
 	if current.Version != VersionShell {
-		return ShellState{}, fmt.Errorf(
+		return fmt.Errorf(
 			"advance shell operation %q: unsupported version %d: %w",
 			current.ID,
 			current.Version,
@@ -186,14 +195,13 @@ func DecodeShellState(current Operation) (ShellState, error) {
 		)
 	}
 	if current.MaxOutputLength <= 0 || current.MaxOutputLength > MaxOutputLength {
-		return ShellState{}, errors.New("max output length is out of range")
+		return errors.New("max output length is out of range")
 	}
 
-	var state ShellState
-	if err := json.Unmarshal(current.State, &state); err != nil {
-		return ShellState{}, fmt.Errorf("decode shell operation %q state: %w", current.ID, err)
+	if err := json.Unmarshal(current.State, dst); err != nil {
+		return fmt.Errorf("decode shell operation %q state: %w", current.ID, err)
 	}
-	return state, nil
+	return nil
 }
 
 // RecoverShell prevents a saved command from starting again after a crash.
