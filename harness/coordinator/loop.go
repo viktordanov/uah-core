@@ -642,6 +642,12 @@ func (current *coordinator) handleOperationUpdate(
 	ctx context.Context,
 	update operation.Operation,
 ) error {
+	// Only a live operation can advance. The first terminal result is
+	// authoritative even while another operation in the call is pending.
+	previous, known := current.state.operations[update.ID]
+	if !known || operationIsTerminal(previous.Status) {
+		return nil
+	}
 	update = current.addOperationToLocalState(update)
 	return current.storeOperationInSessionStore(ctx, update)
 }
@@ -802,6 +808,11 @@ func (current *coordinator) addItemToLocalState(
 				item.Data,
 			)
 		}
+		key := toolCallKey{turnID: status.TurnID, callID: status.CallID}
+		if _, open := current.state.toolCalls[key]; !open {
+			// A duplicate snapshot must not recreate a completed operation.
+			return item, nil
+		}
 		for _, value := range status.Operations {
 			current.addOperationToLocalState(value)
 		}
@@ -859,13 +870,30 @@ func (current *coordinator) finishToolCall(
 	callID string,
 ) {
 	key := toolCallKey{turnID: turnID, callID: callID}
+	// The durable log owns settled snapshots. Only active calls still
+	// need the operation bodies for translation or cancellation.
+	finished := current.state.toolCalls[key]
 	delete(current.state.toolCalls, key)
+	for id := range finished.operations {
+		if !current.waitingFor(id) {
+			delete(current.state.operations, id)
+		}
+	}
 	delete(current.state.valves, key)
 	delete(current.state.graceToolCalls, key)
 	if len(current.state.graceToolCalls) == 0 {
 		current.clearToolGrace()
 	}
 	current.state.availableInputs++
+}
+
+func (current *coordinator) waitingFor(id operation.ID) bool {
+	for _, call := range current.state.toolCalls {
+		if _, waiting := call.operations[id]; waiting {
+			return true
+		}
+	}
+	return false
 }
 
 func (current *coordinator) toolCallOperationsAreTerminal(

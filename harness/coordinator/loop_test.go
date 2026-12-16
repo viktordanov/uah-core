@@ -320,8 +320,8 @@ func TestCoordinatorRestoresCompletedToolCallFromStatusSnapshots(t *testing.T) {
 	if _, exists := current.state.toolCalls[toolCallKey{turnID: "turn-1", callID: call.CallID}]; exists {
 		t.Fatal("completed tool call remains in local state")
 	}
-	if !reflect.DeepEqual(current.state.operations[completed.ID], completed) {
-		t.Fatalf("restored operation = %#v, want %#v", current.state.operations[completed.ID], completed)
+	if _, retained := current.state.operations[completed.ID]; retained {
+		t.Fatal("completed operation remains in the live set after result translation")
 	}
 	built, err := builder.Build()
 	if err != nil {
@@ -2214,6 +2214,10 @@ func TestCoordinatorRunReturnsOperationStoreErrorAfterUpdatingLocalState(t *test
 	update := operation.Operation{
 		ID: "operation-1", Type: operation.TypeShell, Version: 1, Status: operation.StatusAwaiting,
 	}
+	// Updates are accepted only from operations registered with this run.
+	initial := update
+	initial.Status = operation.StatusReady
+	store.resume.Operations = []operation.Operation{initial}
 	operations.updates <- update
 	current := newTestCoordinator(
 		store,
@@ -2230,8 +2234,8 @@ func TestCoordinatorRunReturnsOperationStoreErrorAfterUpdatingLocalState(t *test
 	if !reflect.DeepEqual(current.state.operations[update.ID], update) {
 		t.Fatalf("operation = %#v, want %#v", current.state.operations[update.ID], update)
 	}
-	if len(operations.adds) != 0 {
-		t.Fatalf("operations dispatched before store commit = %#v", operations.adds)
+	if !reflect.DeepEqual(operations.adds, []operation.Operation{initial}) {
+		t.Fatalf("unexpected dispatch during store failure = %#v", operations.adds)
 	}
 }
 
