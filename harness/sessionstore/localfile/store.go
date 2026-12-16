@@ -2,9 +2,11 @@
 package localfile
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -426,16 +428,31 @@ func (store *Store) loadWriteState(
 }
 
 func (store *Store) publishInitialState(state storedState) error {
-	store.evictResumedState(state.Snapshot.Session.ID)
-	encoded, err := encodeInitialLog(state.Snapshot.Session, state.Items)
+	id := state.Snapshot.Session.ID
+	store.evictResumedState(id)
+	var size int64
+	err := publishWith(store.directory, store.sessionPath(id), func(file io.Writer) error {
+		// A new session writes a single small header. Only forks need buffering.
+		var out *bufio.Writer
+		if len(state.Items) != 0 {
+			out = bufio.NewWriterSize(file, 64<<10)
+			file = out
+		}
+		enc := NewLogEncoder(file)
+		if err := enc.initial(state.Snapshot.Session, state.Items); err != nil {
+			return err
+		}
+		size = enc.out.OutputOffset()
+		if out != nil {
+			return out.Flush()
+		}
+		return nil
+	})
 	if err != nil {
+		store.evictCachedWriteState(id)
 		return err
 	}
-	if err := publishFile(store.directory, store.sessionPath(state.Snapshot.Session.ID), encoded); err != nil {
-		store.evictCachedWriteState(state.Snapshot.Session.ID)
-		return err
-	}
-	store.putCachedWriteState(state.Snapshot.Session.ID, state.sessionHead, int64(len(encoded)))
+	store.putCachedWriteState(id, state.sessionHead, size)
 	return nil
 }
 
@@ -499,7 +516,18 @@ func sessionFilename(id session.ID) string {
 	return string(id) + sessionFileSuffix
 }
 
-func publishFile(directory, target string, data []byte) (err error) {
+func publishFile(directory, target string, data []byte) error {
+	return publishWith(directory, target, bytesWriter(data))
+}
+
+func bytesWriter(data []byte) func(io.Writer) error {
+	return func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	}
+}
+
+func publishWith(directory, target string, write func(io.Writer) error) (err error) {
 	temporary, err := os.CreateTemp(directory, ".session-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temporary session file: %w", err)
@@ -515,7 +543,7 @@ func publishFile(directory, target string, data []byte) (err error) {
 		}
 	}()
 
-	if err := persistTemporary(temporary, data); err != nil {
+	if err := persistTemporary(temporary, write); err != nil {
 		return err
 	}
 
@@ -556,13 +584,13 @@ func appendFile(path string, committedSize int64, data []byte) (err error) {
 	return nil
 }
 
-func persistTemporary(file *os.File, data []byte) (err error) {
+func persistTemporary(file *os.File, write func(io.Writer) error) (err error) {
 	defer func() {
 		if closeErr := file.Close(); closeErr != nil {
 			err = errors.Join(err, fmt.Errorf("close temporary session file: %w", closeErr))
 		}
 	}()
-	if _, err := file.Write(data); err != nil {
+	if err := write(file); err != nil {
 		return fmt.Errorf("write temporary session file: %w", err)
 	}
 	if err := file.Sync(); err != nil {

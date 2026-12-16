@@ -346,7 +346,7 @@ func TestPersistTemporaryReportsClosedFileFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = persistTemporary(file, []byte("state"))
+	err = persistTemporary(file, bytesWriter([]byte("state")))
 	if !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("error = %v, want os.ErrClosed", err)
 	}
@@ -362,7 +362,7 @@ func TestPersistTemporaryReportsSyncFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = persistTemporary(file, []byte("state"))
+	err = persistTemporary(file, bytesWriter([]byte("state")))
 	if err == nil {
 		t.Skip("platform permits syncing the null device")
 	}

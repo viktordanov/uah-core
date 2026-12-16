@@ -23,6 +23,14 @@ import (
 	"github.com/viktordanov/uah-core/harness/tool"
 )
 
+func encodeInitialLog(value session.Session, items []sessionstore.Item) ([]byte, error) {
+	var out bytes.Buffer
+	if err := NewLogEncoder(&out).initial(value, items); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
 func TestEncodeInitialLogRejectsInvalidState(t *testing.T) {
 	tests := []struct {
 		name  string
