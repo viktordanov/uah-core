@@ -117,3 +117,55 @@ func TestItemJSONRejectsInvalidTagAndData(t *testing.T) {
 		}
 	}
 }
+
+// The two envelopes can arrive in either member order. Old callers also
+// use the byte-slice methods directly, without a streaming decoder.
+func TestNestedItemJSONMemberOrder(t *testing.T) {
+	const inner = `{"Text":"ok","Role":"assistant"}`
+	for _, msg := range []string{
+		`{"Type":"message","Data":` + inner + `}`,
+		`{"Data":` + inner + `,"Type":"message"}`,
+	} {
+		data := `{"TurnID":"t","Response":{"Output":[` + msg + `]}}`
+		for _, raw := range []string{
+			`{"Kind":"model_response","Data":` + data + `}`,
+			`{"Data":` + data + `,"Kind":"model_response"}`,
+		} {
+			var item Item
+			if err := item.UnmarshalJSON([]byte(raw)); err != nil {
+				t.Fatal(err)
+			}
+			got := item.Data.(ModelResponse).Response.Output[0]
+			if got.Data != (llm.Message{Role: llm.RoleAssistant, Text: "ok"}) {
+				t.Fatalf("nested data = %#v", got.Data)
+			}
+			want, err := item.MarshalJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if encoded, err := json.Marshal(item); err != nil || string(encoded) != string(want) {
+				t.Fatalf("streamed = %s (%v), want %s", encoded, err, want)
+			}
+			var message llm.Item
+			if err := message.UnmarshalJSON([]byte(msg)); err != nil || !reflect.DeepEqual(message, got) {
+				t.Fatalf("direct message = %#v (%v), want %#v", message, err, got)
+			}
+		}
+	}
+}
+
+func TestItemRejectsAbsentOrInvalidDeferredData(t *testing.T) {
+	for _, raw := range []string{
+		`{"Kind":"turn"}`,
+		`{"Data":{},"Kind":"other"}`,
+		`{"Data":null,"Kind":"turn"}`,
+		`{"Data":{"Response":{"Output":[{"Data":null,"Type":"message"}]}},"Kind":"model_response"}`,
+		`{"Kind":"model_response","Data":{"Response":{"Output":[{"Type":"message"}]}}}`,
+		`{"Kind":"turn","Data":{},"Data":{}}`,
+	} {
+		item := Item{Sequence: 99}
+		if err := json.Unmarshal([]byte(raw), &item); err == nil || item.Sequence != 99 {
+			t.Fatalf("invalid input %s changed destination or had no error: %v", raw, err)
+		}
+	}
+}

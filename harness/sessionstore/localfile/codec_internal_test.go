@@ -192,6 +192,12 @@ func TestDecodeLogFoldsOperationUpdates(t *testing.T) {
 		string(state.Operations[0].State) != `{"step":2}` {
 		t.Fatalf("operations = %#v", state.Operations)
 	}
+	for _, bad := range []string{`{"step":2,"step":3}`, `{"step":?}`} {
+		corrupt := bytes.Replace(encoded, updated.State, []byte(bad), 1)
+		if _, _, err := decodeLog(corrupt); err == nil {
+			t.Fatalf("accepted malformed operation state %s", bad)
+		}
+	}
 }
 
 func TestDecodeLogIgnoresIncompleteTail(t *testing.T) {
