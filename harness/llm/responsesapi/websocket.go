@@ -124,6 +124,29 @@ var (
 
 var _ http.RoundTripper = (*WebSocketTransport)(nil)
 
+// ReleaseIdleInput replaces the idle connection's input with a digest.
+// The next request can still continue the response on the same connection.
+// It does nothing while a request is in flight. Callers with an InputCache
+// can also clear that cache when they no longer need its encoded items.
+func (t *WebSocketTransport) ReleaseIdleInput() {
+	t.mu.Lock()
+	last := t.last
+	if t.inUse || last == nil || len(last.input) == 0 {
+		t.mu.Unlock()
+		return
+	}
+	t.mu.Unlock()
+
+	// A continuation is immutable. Hash it outside the transport lock
+	// and install the copy only if it still belongs to this idle socket.
+	compact := last.compact()
+	t.mu.Lock()
+	if !t.inUse && t.last == last {
+		t.last = compact
+	}
+	t.mu.Unlock()
+}
+
 // CloseIdleConnections closes the connection unless a request uses it, and
 // the HTTP transport's idle ones, as http.Client.CloseIdleConnections asks.
 func (t *WebSocketTransport) CloseIdleConnections() {
@@ -607,7 +630,7 @@ func (c countingConn) Write(p []byte) (int, error) {
 // its client_metadata, which Codex leaves out of the comparison too.
 type wsRequest struct {
 	size     int64
-	large    *inputDigest
+	digest   *inputDigest
 	fields   []byte
 	input    [][]byte
 	metadata []byte
@@ -740,9 +763,10 @@ func (r *wsRequest) after(cont *continuation) ([][]byte, string) {
 		return nil, SendRequestChanged
 	}
 	n := len(cont.input)
-	if cont.large != nil {
-		n = cont.large.count
-		if len(r.input) < n || r.digestPrefix(n) != cont.large.sum {
+	// Prefer exact comparisons while the items are still available.
+	if cont.input == nil && cont.digest != nil {
+		n = cont.digest.count
+		if len(r.input) < n || r.digestPrefix(n) != cont.digest.sum {
 			return nil, SendInputChanged
 		}
 	}
@@ -770,7 +794,7 @@ type continuation struct {
 	id     string
 	fields []byte
 	input  [][]byte
-	large  *inputDigest
+	digest *inputDigest
 	output []outputItem
 }
 
@@ -778,17 +802,26 @@ type continuation struct {
 // shared with InputCache. Larger requests, including middleware rewrites
 // backed by a single buffer, must not stay live for a socket's idle timeout.
 func (r wsRequest) continuation(id string, output []outputItem) *continuation {
-	c := &continuation{id: id, fields: r.fields, input: r.input, output: output}
+	c := continuation{id: id, fields: r.fields, input: r.input, digest: r.digest, output: output}
 	if output == nil {
-		c.input = nil // an unnamed output prevents continuation
+		c.input, c.digest = nil, nil // an unnamed output prevents continuation
 	} else if r.size > maxInputBytes || len(r.input) > maxInputItems {
-		if r.large == nil {
-			r.digestPrefix(len(r.input))
-		}
-		c.large = r.large
-		c.input = nil
+		return c.compact()
 	}
-	return c
+	return &c
+}
+
+// compact detaches the input. If this request already verified a digest,
+// digestPrefix also computed the new one, so going idle again costs no hash.
+func (c continuation) compact() *continuation {
+	if c.digest == nil {
+		r := wsRequest{input: c.input}
+		r.digestPrefix(len(r.input))
+		c.digest = r.digest
+	}
+	c.input = nil
+
+	return &c
 }
 
 type inputDigest struct {
@@ -809,10 +842,10 @@ func (r *wsRequest) digestPrefix(n int) (prefix [sha256.Size]byte) {
 		h.Write(size[:])
 		h.Write(item)
 	}
-	r.large = &inputDigest{count: len(r.input)}
-	h.Sum(r.large.sum[:0])
+	r.digest = &inputDigest{count: len(r.input)}
+	h.Sum(r.digest.sum[:0])
 	if n == len(r.input) {
-		return r.large.sum
+		return r.digest.sum
 	}
 	return prefix
 }

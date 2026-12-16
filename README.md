@@ -58,10 +58,12 @@ asynchronous and durable:
   server's events as an SSE stream. A request that extends the last one,
   with the same fields and the last input and output first, sends only its
   new input with `previous_response_id`. The connection holds ordinary
-  input items by reference until it closes or replaces that continuation.
+  input items by reference while the conversation is active.
   For requests over 24 MiB or 16,384 items it stores a SHA-256 digest of
-  the length-prefixed input and the item count instead. The request
-  fields and response items are compared separately.
+  the length-prefixed input and the item count instead. Call
+  `ReleaseIdleInput` to use the same compact form between runs while
+  preserving the connection. Clear any shared `InputCache` separately.
+  The request fields and response items are compared separately.
   Any other request, the first on a
   new connection, and one after a response that did not complete send the
   whole input. A request while another is in flight goes over HTTP, and so
