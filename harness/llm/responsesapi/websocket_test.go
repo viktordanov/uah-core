@@ -1,6 +1,7 @@
 package responsesapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -804,4 +805,13 @@ func BenchmarkWebSocketFrame(b *testing.B) {
 			}
 		})
 	}
+}
+
+// withBody is the request with its body again, to send over HTTP.
+func withBody(req *http.Request, body []byte) *http.Request {
+	clone := req.Clone(req.Context())
+	clone.Body, clone.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	clone.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+
+	return clone
 }

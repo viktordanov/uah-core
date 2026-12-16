@@ -69,9 +69,12 @@ func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
 			}
 		}
 	}
-	// Clone only the retained headers. A subslice of encoded could pin
-	// everything beyond the budget through its backing array.
-	retained := slices.Clone(encoded[:len(keys)])
+	// Both the payload and the cache read an immutable snapshot. Copy the
+	// headers only when a subslice would pin items beyond the budget.
+	retained := encoded
+	if len(keys) < len(encoded) {
+		retained = slices.Clone(encoded[:len(keys)])
+	}
 	cache.mu.Lock()
 	if cache.epoch == epoch {
 		cache.items, cache.encoded = keys, retained

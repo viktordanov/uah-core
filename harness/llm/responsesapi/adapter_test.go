@@ -20,8 +20,8 @@ import (
 
 func TestAdapterRemoteRequestsUseUUIDCorrelationIDs(t *testing.T) {
 	adapter := &adapter{endpoint: "https://example.com/responses"}
-	first := adapter.remoteRequest(nil, "").CorrelationID
-	second := adapter.remoteRequest(nil, "").CorrelationID
+	first := adapter.remoteRequest("").CorrelationID
+	second := adapter.remoteRequest("").CorrelationID
 
 	if _, err := uuid.Parse(string(first)); err != nil {
 		t.Fatalf("first correlation ID = %q: %v", first, err)
@@ -517,7 +517,7 @@ func waitForSignal(t *testing.T, signal <-chan struct{}, failure string) {
 
 func TestAdapterModelRequestsUseTheModelIdleBound(t *testing.T) {
 	adapter := newTestAdapter(t, "http://example.invalid/responses").(*adapter)
-	request := adapter.remoteRequest(nil, "")
+	request := adapter.remoteRequest("")
 	if request.ResponseIdleTimeout != modelResponseIdleTimeout || request.RetryPolicy.MaxAttempts != 1 ||
 		request.SSE == nil || request.SSE.MaxFrameSize != maxSSEFrameBytes ||
 		request.SSE.FrameDelimiter != primitives.SSEFrameDelimiterStrip || request.Headers["Accept"][0] != "text/event-stream" {

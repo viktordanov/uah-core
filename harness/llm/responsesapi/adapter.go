@@ -108,6 +108,9 @@ func NewAdapter(remote *primitives.RemoteClient, config Config) (llm.Adapter, er
 }
 
 func (adapter *adapter) Respond(ctx context.Context, request llm.Request, options llm.RequestOptions) (llm.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return llm.Response{}, err
+	}
 	key := ""
 	if options.CacheKey != "" {
 		key = fmt.Sprintf("%x", sha256.Sum256([]byte(options.CacheKey)))
@@ -120,7 +123,7 @@ func (adapter *adapter) Respond(ctx context.Context, request llm.Request, option
 	if err != nil {
 		return llm.Response{}, err
 	}
-	body, err := encodeRequestBody(request, input, promptCacheKey, adapter.extensions)
+	body, err := prepareRequestBody(request, input, promptCacheKey, adapter.extensions)
 	if err != nil {
 		return llm.Response{}, err
 	}
@@ -129,7 +132,7 @@ func (adapter *adapter) Respond(ctx context.Context, request llm.Request, option
 		return llm.Response{}, err
 	}
 	if adapter.trace != nil {
-		adapter.trace(Exchange{RequestBody: body, StatusCode: statusCode, ResponseBody: responseBody})
+		adapter.trace(Exchange{RequestBody: body.bytes(), StatusCode: statusCode, ResponseBody: responseBody})
 	}
 	if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
 		return llm.Response{}, fmt.Errorf("create response: %w", providerError(statusCode, responseBody))
@@ -142,11 +145,10 @@ const (
 	maxSSEFrameBytes         = 256 << 20
 )
 
-func (adapter *adapter) remoteRequest(body []byte, cacheKey string) primitives.RemoteRequest {
+func (adapter *adapter) remoteRequest(cacheKey string) primitives.RemoteRequest {
 	correlationID := primitives.CorrelationID(uuid.New().String())
 	request := primitives.DefaultRemoteRequest(remoteSource, correlationID, adapter.endpoint)
 	request.Method = http.MethodPost
-	request.Body = body
 	request.Headers = make(map[string][]string, len(adapter.headers)+1)
 	for name, values := range adapter.headers {
 		if strings.EqualFold(name, "Accept") {
