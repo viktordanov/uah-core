@@ -49,9 +49,9 @@ func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
 	writer := keyWriter{h: sha256.New()}
 	budget := maxInputBytes
 	for i, item := range items {
-		if i < len(keys) {
+		if i < len(keys) && i < len(previous) {
 			writer.key(&keys[i], item, custom)
-			if i < len(previous) && keys[i] == previous[i] {
+			if keys[i] == previous[i] {
 				encoded[i] = values[i]
 			}
 		}
@@ -66,6 +66,9 @@ func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
 			budget -= cap(encoded[i])
 			if budget < 0 {
 				keys = keys[:i]
+			} else if i >= len(previous) {
+				// For new items, hash only what fits in the cache.
+				writer.key(&keys[i], item, custom)
 			}
 		}
 	}

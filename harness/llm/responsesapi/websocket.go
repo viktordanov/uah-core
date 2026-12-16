@@ -3,6 +3,8 @@ package responsesapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -604,6 +606,8 @@ func (c countingConn) Write(p []byte) (int, error) {
 // input and client_metadata, as `,"name":value` each, its input items, and
 // its client_metadata, which Codex leaves out of the comparison too.
 type wsRequest struct {
+	size     int64
+	large    *inputDigest
 	fields   []byte
 	input    [][]byte
 	metadata []byte
@@ -611,7 +615,7 @@ type wsRequest struct {
 }
 
 func parseWSRequest(body []byte) (wsRequest, error) {
-	var r wsRequest
+	r := wsRequest{size: int64(len(body))}
 	dec := jsontext.NewDecoder(bytes.NewReader(body))
 	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
 		return r, errors.New("the request body is not a JSON object")
@@ -672,7 +676,7 @@ func readItems(dec *jsontext.Decoder, body []byte) ([][]byte, error) {
 // frame is the request's response.create message: the input after the
 // continuation's, with its response's ID, when the request continues it;
 // else the whole input and, with a continuation, why not.
-func (r wsRequest) frame(cont *continuation, turnState string) ([]byte, bool, string) {
+func (r *wsRequest) frame(cont *continuation, turnState string) ([]byte, bool, string) {
 	input, incremental, reason := r.input, false, ""
 	if cont != nil && !r.previous {
 		var suffix [][]byte
@@ -731,11 +735,17 @@ func (r wsRequest) clientMetadata(turnState string) []byte {
 
 // after returns the request's input after the continuation's input and
 // output, or why the request does not continue it.
-func (r wsRequest) after(cont *continuation) ([][]byte, string) {
+func (r *wsRequest) after(cont *continuation) ([][]byte, string) {
 	if !bytes.Equal(r.fields, cont.fields) {
 		return nil, SendRequestChanged
 	}
 	n := len(cont.input)
+	if cont.large != nil {
+		n = cont.large.count
+		if len(r.input) < n || r.digestPrefix(n) != cont.large.sum {
+			return nil, SendInputChanged
+		}
+	}
 	if cont.output == nil || len(r.input) < n+len(cont.output) {
 		return nil, SendInputChanged
 	}
@@ -760,7 +770,51 @@ type continuation struct {
 	id     string
 	fields []byte
 	input  [][]byte
+	large  *inputDigest
 	output []outputItem
+}
+
+// Keep ordinary requests by reference. Their immutable items are usually
+// shared with InputCache. Larger requests, including middleware rewrites
+// backed by a single buffer, must not stay live for a socket's idle timeout.
+func (r wsRequest) continuation(id string, output []outputItem) *continuation {
+	c := &continuation{id: id, fields: r.fields, input: r.input, output: output}
+	if output == nil {
+		c.input = nil // an unnamed output prevents continuation
+	} else if r.size > maxInputBytes || len(r.input) > maxInputItems {
+		if r.large == nil {
+			r.digestPrefix(len(r.input))
+		}
+		c.large = r.large
+		c.input = nil
+	}
+	return c
+}
+
+type inputDigest struct {
+	count int
+	sum   [sha256.Size]byte
+}
+
+// digestPrefix checks the previous input and prepares the next continuation
+// in one pass. Include lengths so moving bytes between items changes the sum.
+func (r *wsRequest) digestPrefix(n int) (prefix [sha256.Size]byte) {
+	h := sha256.New()
+	var size [8]byte
+	for i, item := range r.input {
+		if i == n {
+			h.Sum(prefix[:0])
+		}
+		binary.LittleEndian.PutUint64(size[:], uint64(len(item)))
+		h.Write(size[:])
+		h.Write(item)
+	}
+	r.large = &inputDigest{count: len(r.input)}
+	h.Sum(r.large.sum[:0])
+	if n == len(r.input) {
+		return r.large.sum
+	}
+	return prefix
 }
 
 // outputItem is what an output item says, which a request that continues
@@ -895,7 +949,7 @@ func (b *wsBody) event(data []byte) {
 	}
 	var cont *continuation
 	if b.terminal == "response.completed" && b.id != "" {
-		cont = &continuation{id: b.id, fields: b.r.fields, input: b.r.input, output: b.outputKeys()}
+		cont = b.r.continuation(b.id, b.outputKeys())
 	}
 	// Codex drops a connection that answered with an error.
 	b.finish(cont, b.terminal != "error", false, SendNotCompleted)
