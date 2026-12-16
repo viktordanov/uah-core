@@ -153,6 +153,38 @@ func TestShellActorPersistsSignalExitStatusBeforeReading(t *testing.T) {
 	}
 }
 
+func TestRecoverShellOnlyFailsUncertainStarts(t *testing.T) {
+	for _, phase := range []operation.ShellPhase{
+		"", operation.ShellPhaseCreateDirectory, operation.ShellPhaseCreateOut,
+		operation.ShellPhaseCreateErr, operation.ShellPhaseProcess,
+		operation.ShellPhaseReadOut, operation.ShellPhaseReadErr, operation.ShellPhaseReadErrTail,
+	} {
+		op := shellOperationWithState(t, "op", operation.ShellState{Phase: phase})
+		if phase == "" {
+			op.Status = operation.StatusReady
+		}
+		got, err := operation.RecoverShell(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch phase {
+		case "", operation.ShellPhaseCreateDirectory, operation.ShellPhaseCreateOut, operation.ShellPhaseCreateErr:
+			state := shellState(t, got)
+			if got.Status != operation.StatusFailed || state.Phase != "" || state.TerminalError != operation.ErrUnknownOutcome.Error() {
+				t.Fatalf("phase %q: %s, %+v", phase, got.Status, state)
+			}
+		default:
+			if got.Status != op.Status || !bytes.Equal(got.State, op.State) {
+				t.Fatalf("changed recoverable phase %q", phase)
+			}
+		}
+		again, err := operation.RecoverShell(got)
+		if err != nil || again.Status != got.Status || !bytes.Equal(again.State, got.State) {
+			t.Fatalf("second recovery changed phase %q: %v", phase, err)
+		}
+	}
+}
+
 func TestShellActorFailsUnknownProcessOutcomeWithoutRestarting(t *testing.T) {
 	current := shellOperationWithState(t, "shell-unknown", operation.ShellState{
 		Input:         operation.ShellInput{Shell: testShellPath},

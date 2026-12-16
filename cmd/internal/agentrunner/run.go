@@ -437,6 +437,7 @@ func Run(
 		SessionID:             sessionID,
 		Inbox:                 inputs,
 		Restored:              restored,
+		UnrecordedCallError:   operation.ErrUnknownOutcome.Error(),
 		Sessions:              store,
 		ContextBuilder:        builder,
 		LLM:                   client,
@@ -684,6 +685,22 @@ func openSession(
 	}
 	restored, err := store.Resume(ctx, id)
 	if err == nil {
+		for i, op := range restored.Operations {
+			if op.Type != operation.TypeShell {
+				continue
+			}
+			recovered, err := operation.RecoverShell(op)
+			if err != nil {
+				return "", sessionstore.ResumeState{}, fmt.Errorf("recover shell %q: %w", op.ID, err)
+			}
+			if recovered.Status == op.Status {
+				continue
+			}
+			if err := store.SaveOperation(ctx, id, recovered); err != nil {
+				return "", sessionstore.ResumeState{}, fmt.Errorf("record interrupted shell %q: %w", op.ID, err)
+			}
+			restored.Operations[i] = recovered
+		}
 		return id, restored, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
