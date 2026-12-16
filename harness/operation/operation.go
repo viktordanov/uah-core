@@ -10,6 +10,10 @@ import (
 
 var ErrUnsupported = errors.New("unsupported operation")
 
+// ErrUnknownOutcome describes an interruption with no durable proof of
+// success or failure. A host should surface this before a user retries.
+var ErrUnknownOutcome = errors.New("the call was interrupted and its outcome is unknown. It was not repeated. Check its effects before trying again")
+
 type Type string
 
 type Version uint32

@@ -196,6 +196,31 @@ func DecodeShellState(current Operation) (ShellState, error) {
 	return state, nil
 }
 
+// RecoverShell prevents a saved command from starting again after a crash.
+// Ready and older setup checkpoints can precede an unrecorded process start.
+// Later phases already handle a lost process or read its captured output.
+// Only use this on restored operations. Persist any change before dispatch.
+func RecoverShell(current Operation) (Operation, error) {
+	if current.Status != StatusReady && current.Status != StatusAwaiting {
+		return current, nil
+	}
+	state, err := DecodeShellState(current)
+	if err != nil {
+		return current, err
+	}
+	switch state.Phase {
+	case "", ShellPhaseCreateDirectory, ShellPhaseCreateOut, ShellPhaseCreateErr:
+		shell := Shell{current: current, state: state}
+		step, err := shell.fail(ErrUnknownOutcome)
+		if err != nil {
+			return current, err
+		}
+		return *step.Operation, nil
+	default:
+		return current, nil
+	}
+}
+
 func (shell *Shell) resume() (Step, error) {
 	current, state := &shell.current, &shell.state
 
