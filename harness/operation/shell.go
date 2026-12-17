@@ -169,6 +169,9 @@ func shellOperationState(current Operation) (ShellState, error) {
 }
 
 func DecodeShellState(current Operation) (ShellState, error) {
+	if n := len(current.State); n >= minShellCapture && n <= shellScratchSize {
+		return decodeShellCapture(current)
+	}
 	var state ShellState
 	err := decodeShellState(current, &state)
 	if err != nil {
