@@ -145,8 +145,7 @@ func TestCustomToolCallReplaysFromItsResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enc := inputEncoder{custom: customCalls(response.Output)}
-	encoded, err := enc.item(response.Output[0])
+	encoded, err := requestInputItem(response.Output[0], customCalls(response.Output))
 	if err != nil {
 		t.Fatal(err)
 	}
