@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/viktordanov/uah-core/run/internal/procstart"
+	"github.com/viktordanov/uah-core/internal/procstart"
 )
 
 // liveGroup starts a sleeper in its own process group and returns its ID

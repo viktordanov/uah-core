@@ -2,10 +2,9 @@
 // it started, so that a recorded process ID can be told apart from a later
 // process that reuses it.
 //
-// uagent compares the identity recorded with a tool's process group
-// (operation.ShellState.ProcessGroupStart) before it kills the group after a
-// crash, with its own implementation of this format; the two must produce
-// the same strings.
+// The runner records Of in operation.ShellState.ProcessGroupStart.
+// The supervisor checks the same identity before it stops a process
+// group left behind by a crashed runner.
 package procstart
 
 import (

@@ -36,7 +36,7 @@ Add a fixture only from real runner output, and remove local paths and credentia
 | `FAKERUNNER_CAPTURE` | A directory that receives `stdin.json`, `env.txt`, and the pids of started tools |
 | `FAKERUNNER_ECHO` | `1` first writes an input item for each request message, the way the runner acknowledges delivery: `developer` for a developer message, else `external` |
 
-The background tools are one child in the runner's process group and one in its own group, recorded in the session file the way the real runner records operations, with the process group's ID and its leader's start (`run/internal/procstart`).
+The background tools are one child in the runner's process group and one in its own group, recorded in the session file the way the real runner records operations, with the process group's ID and its leader's start (`internal/procstart`).
 That lets the tests prove that timeouts, interrupts, and runner exits leave no process behind.
 
 The fake runner also drives uagent by hand, for example while working on a TUI:

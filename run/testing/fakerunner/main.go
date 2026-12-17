@@ -28,7 +28,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/viktordanov/uah-core/run/internal/procstart"
+	"github.com/viktordanov/uah-core/internal/procstart"
 )
 
 func main() {

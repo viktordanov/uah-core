@@ -19,9 +19,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/viktordanov/uah-core/internal/procstart"
 	"github.com/viktordanov/uah-core/run/core"
 	"github.com/viktordanov/uah-core/run/harness"
-	"github.com/viktordanov/uah-core/run/internal/procstart"
 	"github.com/viktordanov/uah-core/run/testing/fixtures"
 )
 

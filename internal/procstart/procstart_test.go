@@ -22,7 +22,7 @@ func TestOf_IsStableForALiveProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first != second || !strings.Contains(first, "/") {
+	if first != second || !strings.Contains(first, "/") || strings.HasSuffix(first, "/") {
 		t.Fatalf("identities %q and %q, want one <boot>/<start>", first, second)
 	}
 	boot, _, _ := strings.Cut(first, "/")

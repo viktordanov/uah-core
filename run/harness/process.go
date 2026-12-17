@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/viktordanov/uah-core/internal/procstart"
 	"github.com/viktordanov/uah-core/run/core"
-	"github.com/viktordanov/uah-core/run/internal/procstart"
 )
 
 const drainTimeout = 2 * time.Second
