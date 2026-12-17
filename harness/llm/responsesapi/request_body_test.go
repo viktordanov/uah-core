@@ -388,6 +388,22 @@ func legacyExtendRequestBody(body []byte, extensions map[string]jsontext.Value) 
 	return extended, nil
 }
 
+// customCalls returns the call IDs of the custom tool calls in items. The wire
+// pairs a custom tool call with a custom_tool_call_output, so a tool result is
+// encoded by the kind of the call it answers.
+func customCalls(items []llm.Item) map[string]bool {
+	var custom map[string]bool
+	for _, item := range items {
+		if call, ok := item.Data.(llm.ToolCall); ok && call.Custom {
+			if custom == nil {
+				custom = make(map[string]bool)
+			}
+			custom[call.CallID] = true
+		}
+	}
+	return custom
+}
+
 func legacyRequestInput(items []llm.Item) (openaiapi.InputParam, error) {
 	converted := make(openaiapi.InputParam1, 0, len(items))
 	custom := customCalls(items)

@@ -52,13 +52,21 @@ asynchronous and durable:
   Use the [OpenAPI update workflow](third_party/openai-openapi/README.md)
   to check upstream schema changes in an isolated copy.
   Keep provider-specific behavior in a client and test it separately.
-  It encodes the selected input variants directly and supports custom tools
+  The client encodes selected input variants directly and supports custom tools
   with free-form input. An optional `responsesapi.InputCache` shares a
   previous request prefix across clients. It keeps up to 24 MiB of
   encoded input and 16,384 fixed-size keys. `Clear` drops the cache's
   references. HTTP retries read the same immutable parts independently
   using `primitives.RemoteClient.SendRequestWithBody`. A trace takes a
   contiguous copy of the exact request. Middleware can still replace the body.
+- **Client tool search.** A host that opts in offers `llm.ToolSearch` as
+  `tool_search`. It selects permitted functions from its own catalog for
+  each completed client search and returns one `llm.ToolResultTool` per
+  match, with a JSON-encoded `llm.Tool` as the value. The Responses adapter
+  sends those definitions in the result. Server-executed searches stay on
+  the provider. Use `llm.InputForTools` when a summary or another consumer
+  needs the history without discovery exchanges. Actual function calls and
+  results stay in the conversation.
 - **Responses WebSocket.** `responsesapi.WebSocketTransport` is an
   `http.RoundTripper` for the client that sends each request over one
   WebSocket, as Codex does with the ChatGPT backend, and answers with the

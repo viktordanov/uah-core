@@ -855,16 +855,17 @@ func (r *wsRequest) digestPrefix(n int) (prefix [sha256.Size]byte) {
 // and kept its ID. The server's item and the request's encoding of it
 // differ in other fields and in their order.
 type outputItem struct {
-	Type             string     `json:"type"`
-	ID               string     `json:"id"`
-	CallID           string     `json:"call_id"`
-	Name             string     `json:"name"`
-	Arguments        string     `json:"arguments"`
-	Input            string     `json:"input"`
-	Phase            string     `json:"phase"`
-	EncryptedContent string     `json:"encrypted_content"`
-	Content          []itemText `json:"content"`
-	Summary          []itemText `json:"summary"`
+	Type             string         `json:"type"`
+	ID               string         `json:"id"`
+	CallID           string         `json:"call_id"`
+	Name             string         `json:"name"`
+	Arguments        jsontext.Value `json:"arguments"`
+	Execution        string         `json:"execution"`
+	Input            string         `json:"input"`
+	Phase            string         `json:"phase"`
+	EncryptedContent string         `json:"encrypted_content"`
+	Content          []itemText     `json:"content"`
+	Summary          []itemText     `json:"summary"`
 }
 
 type itemText struct {
@@ -875,8 +876,24 @@ type itemText struct {
 
 func (item outputItem) equal(other outputItem) bool {
 	return item.Type == other.Type && item.ID == other.ID && item.CallID == other.CallID && item.Name == other.Name &&
-		item.Arguments == other.Arguments && item.Input == other.Input && item.Phase == other.Phase &&
+		item.Execution == other.Execution && equalArguments(item.Arguments, other.Arguments) &&
+		item.Input == other.Input && item.Phase == other.Phase &&
 		item.EncryptedContent == other.EncryptedContent && slices.Equal(item.Content, other.Content) && slices.Equal(item.Summary, other.Summary)
+}
+
+// Function arguments are strings, but a client search carries an object.
+// The request encoder may reorder keys or normalize string escapes.
+// Keep number spellings exact and leave the saved response untouched.
+func equalArguments(a, b jsontext.Value) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	if a.Kind() != b.Kind() || len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	x, y := a.Clone(), b.Clone()
+	order := jsontext.ReorderRawObjects(true)
+	return x.Format(order) == nil && y.Format(order) == nil && bytes.Equal(x, y)
 }
 
 // named reports an item with a type and an ID, which a continuation needs.

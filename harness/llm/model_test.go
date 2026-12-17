@@ -41,3 +41,22 @@ func TestRequestWithoutConfigurationUpdates(t *testing.T) {
 		t.Fatalf("WithoutConfigurationUpdates() without updates = %#v, want the request", got)
 	}
 }
+
+func TestInputForTools(t *testing.T) {
+	items := []Item{
+		{Type: ItemMessage, Data: Message{Text: "prompt"}},
+		{Type: ItemToolCall, Data: ToolCall{CallID: "a", Search: true}},
+		{Type: ItemToolCall, Data: ToolCall{CallID: "b"}},
+		{Type: ItemToolResult, Data: ToolResult{CallID: "a"}},
+		{Type: ItemToolResult, Data: ToolResult{CallID: "b"}},
+		{Type: ItemToolCall, Data: ToolCall{CallID: "a", Name: "mcp__test__read"}},
+		{Type: ItemToolResult, Data: ToolResult{CallID: "a"}},
+	}
+	got := InputForTools(items, nil)
+	if len(got) != 5 || got[1].Data.(ToolCall).CallID != "b" || got[4].Data.(ToolResult).CallID != "a" {
+		t.Fatalf("wrong eager history: %+v", got)
+	}
+	if all := InputForTools(items, []Tool{{Type: ToolSearch}}); len(all) != len(items) || !all[1].Data.(ToolCall).Search {
+		t.Fatalf("changed original history: %+v", all)
+	}
+}

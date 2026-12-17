@@ -119,7 +119,7 @@ func (adapter *adapter) Respond(ctx context.Context, request llm.Request, option
 	if adapter.cacheKeyPlacement.UsePromptCacheKeyField {
 		promptCacheKey = key
 	}
-	input, err := adapter.inputs.encode(request.Input)
+	input, err := adapter.inputs.encode(llm.InputForTools(request.Input, request.Tools))
 	if err != nil {
 		return llm.Response{}, err
 	}

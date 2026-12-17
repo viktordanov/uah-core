@@ -349,6 +349,33 @@ func TestWebSocketSendsTheWholeInputWhenAnAnswerChanged(t *testing.T) {
 	}
 }
 
+func TestWebSocketContinuationComparesSearchArguments(t *testing.T) {
+	const prefix = `{"type":"tool_search_call","id":"tsc_1","call_id":"c","execution":"client","arguments":`
+	read := func(body string) outputItem {
+		t.Helper()
+		item, ok := readItem([]byte(body))
+		if !ok {
+			t.Fatalf("cannot read item %s", body)
+		}
+		return item
+	}
+	server := read(prefix + `{"query":"a \u0026 b","limit":1}}`)
+	sent := prefix + `{"limit":1,"query":"a & b"}}`
+	if !server.equal(read(sent)) {
+		t.Fatal("object key order or JSON escaping broke continuation")
+	}
+	for _, changed := range []string{
+		strings.Replace(sent, "a & b", "a & c", 1),
+		strings.Replace(sent, "client", "server", 1),
+		strings.Replace(sent, "limit\":1", "limit\":2", 1),
+		prefix + `"{\"limit\":1,\"query\":\"a & b\"}"}`,
+	} {
+		if server.equal(read(changed)) {
+			t.Fatalf("continued a different call: %s", changed)
+		}
+	}
+}
+
 func TestWebSocketContinuationComparesWhatItemsSay(t *testing.T) {
 	refusal := `{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"no"}]}`
 	asText := `{"content":[{"annotations":[],"logprobs":[],"text":"no","type":"output_text"}],"id":"msg_1","role":"assistant","status":"completed","type":"message"}`

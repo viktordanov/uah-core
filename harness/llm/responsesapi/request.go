@@ -135,9 +135,10 @@ func (pos *inputPosition) MarshalJSONTo(enc *jsontext.Encoder) error {
 
 func requestInput(items []llm.Item) (requestInputItems, error) {
 	converted := make(requestInputItems, 0, len(items))
-	custom := customCalls(items)
+	var kinds callKinds
 	for index, item := range items {
-		input, err := requestInputItem(item, custom)
+		kinds.observe(item)
+		input, err := requestInputItem(item, kinds)
 		if err != nil {
 			return nil, fmt.Errorf("input item %d: %w", index, err)
 		}
@@ -146,20 +147,29 @@ func requestInput(items []llm.Item) (requestInputItems, error) {
 	return converted, nil
 }
 
-// customCalls returns the call IDs of the custom tool calls in items. The wire
-// pairs a custom tool call with a custom_tool_call_output, so a tool result is
-// encoded by the kind of the call it answers.
-func customCalls(items []llm.Item) map[string]bool {
-	var custom map[string]bool
-	for _, item := range items {
-		if call, ok := item.Data.(llm.ToolCall); ok && call.Custom {
-			if custom == nil {
-				custom = make(map[string]bool)
-			}
-			custom[call.CallID] = true
-		}
+// Remember nonstandard calls in input order. A later function can
+// reuse an ID from an earlier turn without changing that earlier output.
+type callKinds map[string]llm.ToolType
+
+func (k *callKinds) observe(item llm.Item) {
+	call, ok := item.Data.(llm.ToolCall)
+	if !ok {
+		return
 	}
-	return custom
+	if !call.Custom && !call.Search {
+		if *k != nil {
+			delete(*k, call.CallID)
+		}
+		return
+	}
+	if *k == nil {
+		*k = make(callKinds)
+	}
+	if call.Search {
+		(*k)[call.CallID] = llm.ToolSearch
+	} else {
+		(*k)[call.CallID] = llm.ToolCustom
+	}
 }
 
 // configurationUpdateItem encodes an update as Codex sends it, which the
@@ -207,25 +217,33 @@ func requestTools(source []llm.Tool) (openaiapi.ToolsArray, error) {
 	return tools, nil
 }
 
+func functionTool(source llm.Tool) openaiapi.FunctionTool {
+	parameters := source.Parameters
+	function := openaiapi.FunctionTool{
+		Name: source.Name, Parameters: &parameters,
+		// The harness validates the loose schemas external tools supply.
+		Strict: new(false), Type: openaiapi.FunctionToolTypeFunction,
+	}
+	if source.Description != "" {
+		description := source.Description
+		function.Description = &description
+	}
+	return function
+}
+
 func requestTool(source llm.Tool) (openaiapi.Tool, error) {
 	var converted any
 	switch source.Type {
 	case llm.ToolFunction:
-		parameters := source.Parameters
-		// The wire requires the field. The harness validates tool calls itself, and provider
-		// schema enforcement would reject the loose schemas that external tools contribute.
-		strict := false
-		function := openaiapi.FunctionTool{
-			Name:       source.Name,
-			Parameters: &parameters,
-			Strict:     &strict,
-			Type:       openaiapi.FunctionToolTypeFunction,
+		converted = functionTool(source)
+	case llm.ToolSearch:
+		if source.Name != string(llm.ToolSearch) {
+			return openaiapi.Tool{}, fmt.Errorf("invalid tool search name %q", source.Name)
 		}
-		if source.Description != "" {
-			description := source.Description
-			function.Description = &description
+		converted = openaiapi.ToolSearchToolParam{
+			Type: "tool_search", Execution: new(openaiapi.ToolSearchExecutionType("client")),
+			Parameters: &source.Parameters, Description: &source.Description,
 		}
-		converted = function
 	case llm.ToolCustom:
 		custom := openaiapi.CustomToolParam{
 			Name: source.Name,

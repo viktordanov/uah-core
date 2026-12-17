@@ -73,7 +73,9 @@ func responseOutputItem(source openaiapi.OutputItem) (llm.Item, bool, error) {
 	}
 
 	switch itemType {
-	case "web_search_call":
+	case "tool_search_call":
+		return searchCall(source)
+	case "web_search_call", "tool_search_output":
 		return llm.Item{}, false, nil
 	case "message":
 		message, err := source.AsOutputMessage()

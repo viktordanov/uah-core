@@ -48,6 +48,7 @@ type ToolCall struct {
 	Name      string
 	Arguments string
 	Custom    bool `json:",omitzero"`
+	Search    bool `json:",omitzero"` // client-executed tool search with JSON arguments
 }
 
 type ToolResultKind string
@@ -55,6 +56,9 @@ type ToolResultKind string
 const (
 	ToolResultText  ToolResultKind = "text"
 	ToolResultImage ToolResultKind = "image"
+	// ToolResultTool is one loaded function encoded as JSON (Tool).
+	// Only the result of a client-executed search may carry it.
+	ToolResultTool ToolResultKind = "tool"
 )
 
 type ToolResultOutput struct {
@@ -89,6 +93,8 @@ const (
 	// ToolCustom takes free-form text input instead of JSON arguments. Its
 	// calls arrive with ToolCall.Custom set.
 	ToolCustom ToolType = "custom"
+	// ToolSearch asks the host to select functions for the next request.
+	ToolSearch ToolType = "tool_search"
 )
 
 type Tool struct {
@@ -178,6 +184,38 @@ func (request Request) WithoutConfigurationUpdates() Request {
 		request.Input = slices.DeleteFunc(slices.Clone(request.Input), isConfigurationUpdate)
 	}
 	return request
+}
+
+// InputForTools leaves out discovery exchanges when a request offers
+// no search tool, as for a summary, advisor or an eager model. The real
+// function calls and results remain. The original slice is never changed.
+func InputForTools(items []Item, tools []Tool) []Item {
+	start := slices.IndexFunc(items, func(item Item) bool {
+		call, ok := item.Data.(ToolCall)
+		return ok && call.Search
+	})
+	if start < 0 || slices.ContainsFunc(tools, func(t Tool) bool { return t.Type == ToolSearch }) {
+		return items
+	}
+	out := make([]Item, 0, len(items))
+	out = append(out, items[:start]...)
+	search := map[string]bool{}
+	for _, item := range items[start:] {
+		switch data := item.Data.(type) {
+		case ToolCall:
+			if data.Search {
+				search[data.CallID] = true
+				continue
+			}
+			delete(search, data.CallID) // a later turn can reuse an ID
+		case ToolResult:
+			if search[data.CallID] {
+				continue
+			}
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func isConfigurationUpdate(item Item) bool {

@@ -13,7 +13,7 @@ import (
 // Encode the selected variant directly. The generated union setters
 // marshal to a temporary document and then decode it back into a raw
 // value at every nesting level. A tool result has three such levels.
-func requestInputItem(source llm.Item, custom map[string]bool) (jsontext.Value, error) {
+func requestInputItem(source llm.Item, kinds callKinds) (jsontext.Value, error) {
 	switch source.Type {
 	case llm.ItemConfigurationUpdate:
 		return configurationUpdateItem(source)
@@ -34,7 +34,10 @@ func requestInputItem(source llm.Item, custom map[string]bool) (jsontext.Value, 
 		if !ok {
 			return nil, fmt.Errorf("tool_result item data must be llm.ToolResult, got %T", source.Data)
 		}
-		return encodeOutput(result, custom[result.CallID])
+		if kinds[result.CallID] == llm.ToolSearch {
+			return encodeSearchOutput(result)
+		}
+		return encodeOutput(result, kinds[result.CallID] == llm.ToolCustom)
 	case llm.ItemReasoning:
 		reasoning, ok := source.Data.(llm.Reasoning)
 		if !ok {
@@ -99,6 +102,9 @@ func encodeToolCall(id string, call llm.ToolCall) (jsontext.Value, error) {
 	if id != "" {
 		providerID = &id
 	}
+	if call.Search {
+		return encodeSearchCall(providerID, call)
+	}
 	if call.Custom {
 		return json.Marshal(openaiapi.CustomToolCall{
 			CallId: call.CallID, Input: call.Arguments, Name: call.Name, Type: openaiapi.CustomToolCallTypeCustomToolCall, Id: providerID,
@@ -119,6 +125,8 @@ func encodeOutput(output llm.ToolResult, custom bool) (jsontext.Value, error) {
 		switch part.Kind {
 		case llm.ToolResultText:
 			parts[i] = openaiapi.InputTextContentParam{Text: part.Value, Type: openaiapi.InputTextContentParamTypeInputText}
+		case llm.ToolResultTool:
+			return nil, fmt.Errorf("loaded tool answers no tool search call %q", output.CallID)
 		case llm.ToolResultImage:
 			parts[i] = openaiapi.InputImageContentParamAutoParam{ImageUrl: &part.Value, Type: openaiapi.InputImageContentParamAutoParamTypeInputImage}
 		default:
