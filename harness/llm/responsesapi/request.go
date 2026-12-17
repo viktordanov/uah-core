@@ -117,7 +117,7 @@ func extendRequestBody(
 	return newRequestPayload(extended, pos, input)
 }
 
-// Only requestInputItem produces these validated, deterministic JSON values.
+// Only inputEncoder produces these validated, deterministic JSON values.
 type requestInputItems [][]byte
 
 type inputPosition int
@@ -135,9 +135,9 @@ func (pos *inputPosition) MarshalJSONTo(enc *jsontext.Encoder) error {
 
 func requestInput(items []llm.Item) (requestInputItems, error) {
 	converted := make(requestInputItems, 0, len(items))
-	custom := customCalls(items)
+	enc := inputEncoder{custom: customCalls(items)}
 	for index, item := range items {
-		input, err := requestInputItem(item, custom)
+		input, err := enc.item(item)
 		if err != nil {
 			return nil, fmt.Errorf("input item %d: %w", index, err)
 		}

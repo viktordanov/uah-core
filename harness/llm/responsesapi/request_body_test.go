@@ -127,6 +127,39 @@ func TestRequestBodyMatchesLegacyEncoding(t *testing.T) {
 	}
 }
 
+// Reusing scratch for a later item must never change a previously encoded
+// body, even if escaping pushes a result beyond the usual buffer size.
+func TestTextOutputOwnsEncodedBytes(t *testing.T) {
+	items := []llm.Item{
+		textResultItem("first", strings.Repeat("data \"a\"\n", 2048)),
+		{Type: llm.ItemToolCall, Data: llm.ToolCall{CallID: "custom", Name: "apply_patch", Custom: true, Arguments: "patch"}},
+		textResultItem("custom", strings.Repeat("✓", 4096)),
+		textResultItem("next", strings.Repeat("c", 8192)),
+		textResultItem("mostly escapes", strings.Repeat("\x00", 40<<10)),
+		textResultItem("large", strings.Repeat("y", 128<<10)),
+	}
+	var cache InputCache
+	got, err := cache.encode(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := textResultItem("later", strings.Repeat("later", 4096))
+	if _, err := cache.encode([]llm.Item{later, textResultItem("replacement", strings.Repeat("again", 4096))}); err != nil {
+		t.Fatal(err)
+	}
+	custom := customCalls(items)
+	for i, item := range items {
+		want, err := legacyRequestInputItem(item, custom)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(want, json.Deterministic(true))
+		if err != nil || !bytes.Equal(got[i], raw) {
+			t.Fatalf("encoded item %d changed: %v", i, err)
+		}
+	}
+}
+
 func TestRequestBodyFitsItsBuffer(t *testing.T) {
 	request := benchmarkRequest(50)
 	for index := range 40 {

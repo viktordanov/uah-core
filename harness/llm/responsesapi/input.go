@@ -1,6 +1,7 @@
 package responsesapi
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -10,10 +11,16 @@ import (
 	"github.com/viktordanov/uah-core/internal/openaiapi"
 )
 
+// An inputEncoder lives for one request. Cached items own their bytes.
+type inputEncoder struct {
+	custom  map[string]bool
+	scratch *bytes.Buffer
+}
+
 // Encode the selected variant directly. The generated union setters
 // marshal to a temporary document and then decode it back into a raw
 // value at every nesting level. A tool result has three such levels.
-func requestInputItem(source llm.Item, custom map[string]bool) (jsontext.Value, error) {
+func (enc *inputEncoder) item(source llm.Item) (jsontext.Value, error) {
 	switch source.Type {
 	case llm.ItemConfigurationUpdate:
 		return configurationUpdateItem(source)
@@ -34,7 +41,7 @@ func requestInputItem(source llm.Item, custom map[string]bool) (jsontext.Value, 
 		if !ok {
 			return nil, fmt.Errorf("tool_result item data must be llm.ToolResult, got %T", source.Data)
 		}
-		return encodeOutput(result, custom[result.CallID])
+		return enc.encodeOutput(result)
 	case llm.ItemReasoning:
 		reasoning, ok := source.Data.(llm.Reasoning)
 		if !ok {
@@ -113,7 +120,7 @@ func encodeToolCall(id string, call llm.ToolCall) (jsontext.Value, error) {
 	}, json.Deterministic(true))
 }
 
-func encodeOutput(output llm.ToolResult, custom bool) (jsontext.Value, error) {
+func (enc *inputEncoder) encodeOutput(output llm.ToolResult) (jsontext.Value, error) {
 	parts := make([]any, len(output.Output))
 	for i, part := range output.Output {
 		switch part.Kind {
@@ -125,22 +132,21 @@ func encodeOutput(output llm.ToolResult, custom bool) (jsontext.Value, error) {
 			return nil, fmt.Errorf("unsupported tool result kind %q", part.Kind)
 		}
 	}
-	if custom {
-		return marshalOutput(parts, struct {
+	var wire any
+	if enc.custom[output.CallID] {
+		wire = struct {
 			CallID string                             `json:"call_id"`
 			Output []any                              `json:"output"`
 			Type   openaiapi.CustomToolCallOutputType `json:"type"`
-		}{output.CallID, parts, openaiapi.CustomToolCallOutputTypeCustomToolCallOutput})
+		}{output.CallID, parts, openaiapi.CustomToolCallOutputTypeCustomToolCallOutput}
+	} else {
+		wire = struct {
+			CallID string                                    `json:"call_id,omitempty"`
+			Output []any                                     `json:"output"`
+			Type   openaiapi.FunctionCallOutputItemParamType `json:"type"`
+		}{output.CallID, parts, openaiapi.FunctionCallOutputItemParamTypeFunctionCallOutput}
 	}
-	return marshalOutput(parts, struct {
-		CallID string                                    `json:"call_id,omitempty"`
-		Output []any                                     `json:"output"`
-		Type   openaiapi.FunctionCallOutputItemParamType `json:"type"`
-	}{output.CallID, parts, openaiapi.FunctionCallOutputItemParamTypeFunctionCallOutput})
-}
-
-func marshalOutput(parts []any, wire any) (jsontext.Value, error) {
-	body, err := json.Marshal(wire, json.Deterministic(true))
+	body, err := enc.marshalOutput(output, wire)
 	if err != nil {
 		// Keep the old per-part JSON pointer on invalid UTF-8. Only the
 		// exceptional path needs to encode a part on its own.
@@ -151,4 +157,28 @@ func marshalOutput(parts []any, wire any) (jsontext.Value, error) {
 		}
 	}
 	return body, err
+}
+
+// The standard encoder can drop its large buffer between the many small
+// items in a long history. Reuse scratch starting with the second sizeable
+// text result. Images and oversized results need no extra staging buffer.
+func (enc *inputEncoder) marshalOutput(output llm.ToolResult, wire any) (jsontext.Value, error) {
+	var size int
+	if len(output.Output) == 1 && output.Output[0].Kind == llm.ToolResultText {
+		size = len(output.CallID) + len(output.Output[0].Value)
+	}
+	if size < 4<<10 || size > 64<<10 {
+		return json.Marshal(wire, json.Deterministic(true))
+	}
+	if enc.scratch == nil {
+		enc.scratch = new(bytes.Buffer)
+		return json.Marshal(wire, json.Deterministic(true))
+	}
+	enc.scratch.Reset()
+	// Leave room for escaping and the surrounding JSON.
+	enc.scratch.Grow(size + size/2)
+	if err := json.MarshalWrite(enc.scratch, wire, json.Deterministic(true)); err != nil {
+		return nil, err
+	}
+	return bytes.Clone(enc.scratch.Bytes()), nil
 }

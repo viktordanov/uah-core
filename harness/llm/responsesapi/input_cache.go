@@ -43,20 +43,20 @@ func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
 	cache.mu.Lock()
 	previous, values, epoch := cache.items, cache.encoded, cache.epoch
 	cache.mu.Unlock()
-	custom := customCalls(items)
+	enc := inputEncoder{custom: customCalls(items)}
 	encoded := make(requestInputItems, len(items))
 	keys := make([]inputKey, min(len(items), maxInputItems))
 	writer := keyWriter{h: sha256.New()}
 	budget := maxInputBytes
 	for i, item := range items {
 		if i < len(keys) && i < len(previous) {
-			writer.key(&keys[i], item, custom)
+			writer.key(&keys[i], item, enc.custom)
 			if keys[i] == previous[i] {
 				encoded[i] = values[i]
 			}
 		}
 		if encoded[i] == nil {
-			input, err := requestInputItem(item, custom)
+			input, err := enc.item(item)
 			if err != nil {
 				return nil, fmt.Errorf("input item %d: %w", i, err)
 			}
@@ -68,7 +68,7 @@ func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
 				keys = keys[:i]
 			} else if i >= len(previous) {
 				// For new items, hash only what fits in the cache.
-				writer.key(&keys[i], item, custom)
+				writer.key(&keys[i], item, enc.custom)
 			}
 		}
 	}

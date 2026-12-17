@@ -783,7 +783,7 @@ func BenchmarkWebSocketFrame(b *testing.B) {
 		}
 		var output []outputItem
 		for _, item := range request.Input[len(previous.Input) : len(previous.Input)+2] {
-			encoded, err := requestInputItem(item, nil)
+			encoded, err := new(inputEncoder).item(item)
 			if err != nil {
 				b.Fatal(err)
 			}

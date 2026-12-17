@@ -38,7 +38,7 @@ func TestRequestInputItemReplaysToolCallArguments(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			call := llm.ToolCall{CallID: "call-1", Name: "Bash", Arguments: test.arguments}
 			source := llm.Item{ProviderID: "function-1", Type: llm.ItemToolCall, Data: call}
-			item, err := requestInputItem(source, nil)
+			item, err := new(inputEncoder).item(source)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,15 +93,22 @@ func TestRequestBodyReportsToolArgumentEncodingError(t *testing.T) {
 	}
 }
 
+func textResultItem(id, value string) llm.Item {
+	return llm.Item{Type: llm.ItemToolResult, Data: llm.ToolResult{
+		CallID: id, Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: value}},
+	}}
+}
+
 func TestRequestBodyRejectsInvalidUTF8ToolResult(t *testing.T) {
-	body, err := requestBody(llm.Request{Input: []llm.Item{{
-		Type: llm.ItemToolResult,
-		Data: llm.ToolResult{
-			CallID: "call-1",
-			Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: "bad\xffbyte"}},
-		},
-	}}}, "", nil)
-	if err == nil || !strings.HasPrefix(err.Error(), "input item 0: ") ||
+	checkInvalidToolResult(t, []llm.Item{textResultItem("short", "bad\xffbyte")}, "input item 0: ")
+	long := strings.Repeat("x", 8192)
+	checkInvalidToolResult(t, []llm.Item{textResultItem("first", long), textResultItem("second", long+"\xff")}, "input item 1: ")
+}
+
+func checkInvalidToolResult(t *testing.T, items []llm.Item, prefix string) {
+	t.Helper()
+	body, err := requestBody(llm.Request{Input: items}, "", nil)
+	if err == nil || !strings.HasPrefix(err.Error(), prefix) ||
 		!strings.Contains(err.Error(), "invalid UTF-8") {
 		t.Fatalf("error = %v, want an invalid UTF-8 error with input item context", err)
 	}
@@ -229,11 +236,11 @@ func TestRequestInputItemPreservesIdentifiedInputMessageRoles(t *testing.T) {
 	roles := []llm.Role{llm.RoleUser, llm.RoleSystem, llm.RoleDeveloper}
 	for _, role := range roles {
 		t.Run(string(role), func(t *testing.T) {
-			item, err := requestInputItem(llm.Item{
+			item, err := new(inputEncoder).item(llm.Item{
 				ProviderID: "message-1",
 				Type:       llm.ItemMessage,
 				Data:       llm.Message{Role: role, Text: "hello"},
-			}, nil)
+			})
 			if err != nil {
 				t.Fatalf("convert item: %v", err)
 			}
@@ -331,14 +338,14 @@ func TestRequestBodyEncodesConfigurationUpdate(t *testing.T) {
 func TestRequestInputItemReplaysRawReasoningVerbatim(t *testing.T) {
 	raw := `{"id":"reasoning-1","type":"reasoning","status":"completed","summary":[],` +
 		`"content":[{"type":"reasoning_text","text":"verbatim"}],"encrypted_content":"opaque"}`
-	item, err := requestInputItem(llm.Item{
+	item, err := new(inputEncoder).item(llm.Item{
 		ProviderID: "ignored",
 		Type:       llm.ItemReasoning,
 		Data: llm.Reasoning{
 			Summary: []string{"stale summary"},
 			Raw:     jsontext.Value(raw),
 		},
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("convert item: %v", err)
 	}
