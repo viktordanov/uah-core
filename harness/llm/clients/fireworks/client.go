@@ -28,17 +28,17 @@ type Client struct {
 
 var _ llm.Adapter = (*Client)(nil)
 
-func NewClient(config Config) (*Client, error) {
+// ResponsesConfig returns a fresh configuration for hosts with their own transport.
+func (config Config) ResponsesConfig() (responsesapi.Config, error) {
 	if strings.TrimSpace(config.APIKey) == "" {
-		return nil, errors.New("fireworks API key must be set")
+		return responsesapi.Config{}, errors.New("fireworks API key must be set")
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(config.BaseURL), "/")
 	if baseURL == "" {
-		return nil, errors.New("fireworks base URL must be set")
+		return responsesapi.Config{}, errors.New("fireworks base URL must be set")
 	}
 
-	remote := primitives.NewRemoteClient()
-	adapter, err := responsesapi.NewAdapter(remote, responsesapi.Config{
+	return responsesapi.Config{
 		Endpoint: baseURL + "/responses",
 		Headers: map[string][]string{
 			"Authorization": {"Bearer " + config.APIKey},
@@ -47,7 +47,16 @@ func NewClient(config Config) (*Client, error) {
 		Trace:             config.Trace,
 		MaxAttempts:       config.MaxAttempts,
 		CacheKeyPlacement: responsesapi.CacheKeyPlacement{Header: "x-session-affinity"},
-	})
+	}, nil
+}
+
+func NewClient(config Config) (*Client, error) {
+	cfg, err := config.ResponsesConfig()
+	if err != nil {
+		return nil, err
+	}
+	remote := primitives.NewRemoteClient()
+	adapter, err := responsesapi.NewAdapter(remote, cfg)
 	if err != nil {
 		_ = remote.Close()
 		return nil, err

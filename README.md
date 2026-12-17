@@ -43,8 +43,13 @@ asynchronous and durable:
   distinguish a lost acknowledgement from a call that never ran.
 - **Responses client.** One client for the OpenAI Responses API and compatible
   providers (OpenAI, the ChatGPT Codex backend, OpenRouter, Fireworks, Ollama).
-  `clients.DefaultProviders` supplies endpoint defaults and provider
-  features. Each host selects its clients, model limits and policy.
+  `provider.All` supplies endpoint defaults and features to both hosts.
+  `clients.DefaultProviders` remains available to existing callers.
+  `clients.ResponsesConfig` and `clients.OpenResponses` share request
+  settings and usage conversion. Hosts supply their transport and login
+  policy. Add an ordinary key-based Responses endpoint in
+  [the catalog](harness/llm/provider/catalog.go), then check both hosts.
+  Keep provider-specific behavior in a client and test it separately.
   It encodes the selected input variants directly and supports custom tools
   with free-form input. An optional `responsesapi.InputCache` shares a
   previous request prefix across clients. It keeps up to 24 MiB of

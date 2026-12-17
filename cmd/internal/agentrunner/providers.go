@@ -1,14 +1,10 @@
 package agentrunner
 
 import (
-	"fmt"
-
 	"github.com/viktordanov/uah-core/harness/llm/clients"
-	"github.com/viktordanov/uah-core/harness/llm/clients/fireworks"
-	"github.com/viktordanov/uah-core/harness/llm/clients/ollama"
-	"github.com/viktordanov/uah-core/harness/llm/clients/openai"
 	"github.com/viktordanov/uah-core/harness/llm/clients/openaicodex"
-	"github.com/viktordanov/uah-core/harness/llm/clients/openrouter"
+	"github.com/viktordanov/uah-core/harness/llm/provider"
+	"github.com/viktordanov/uah-core/harness/primitives"
 )
 
 func DefaultProviders() []Provider {
@@ -27,23 +23,26 @@ func DefaultProviders() []Provider {
 }
 
 func newProviderClient(name, key, url string, attempts int, getenv func(string) string) (Client, error) {
-	switch name {
-	case "ollama":
-		return ollama.NewClient(ollama.Config{BaseURL: url, MaxAttempts: &attempts})
-	case "openai":
-		return openai.NewClient(openai.Config{APIKey: key, BaseURL: url, MaxAttempts: &attempts})
-	case "openai-codex":
+	if name == provider.Codex {
 		config, err := openaicodex.EnvironmentConfig(getenv)
 		if err != nil {
 			return nil, err
 		}
 		config.BaseURL, config.MaxAttempts = url, &attempts
-		return openaicodex.NewClient(config)
-	case "openrouter":
-		return openrouter.NewClient(openrouter.Config{APIKey: key, BaseURL: url, MaxAttempts: &attempts})
-	case "fireworks":
-		return fireworks.NewClient(fireworks.Config{APIKey: key, BaseURL: url, MaxAttempts: &attempts})
-	default:
-		return nil, fmt.Errorf("unknown built-in provider %q", name)
+		client, err := openaicodex.NewClient(config)
+		if err != nil {
+			return nil, err
+		}
+		return client, nil
 	}
+	config, err := clients.ResponsesConfig(name, key, url)
+	if err != nil {
+		return nil, err
+	}
+	config.MaxAttempts = &attempts
+	client, err := clients.OpenResponses(name, primitives.NewRemoteClient(), config)
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
 }

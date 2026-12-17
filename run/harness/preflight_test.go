@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/viktordanov/uah-core/harness/llm/provider"
 	"github.com/viktordanov/uah-core/run/core"
 	"github.com/viktordanov/uah-core/run/harness"
 	"github.com/viktordanov/uah-core/run/testing/fixtures"
@@ -164,4 +165,25 @@ func TestPreflight(t *testing.T) {
 
 		assert.Empty(t, h.check(t, "openai"))
 	})
+}
+
+func TestCatalogPreflight(t *testing.T) {
+	for _, p := range provider.All() {
+		t.Run(p.Name, func(t *testing.T) {
+			h := newPreflightEnv(t)
+			if p.APIKeyEnvironment != "" {
+				assert.Contains(t, codes(h.check(t, p.Name)), core.FindingAuthMissing)
+				h.env[p.APIKeyEnvironment] = "fixture"
+			}
+			assert.Empty(t, h.check(t, p.Name))
+			req := fixtures.RequestWith(func(r *core.Request) { r.Workspace, r.Provider, r.Model = h.workspace, p.Name, "" })
+			got, err := h.h.Preflight(req)
+			require.NoError(t, err)
+			if p.DefaultModel == "" {
+				assert.Contains(t, codes(got), core.FindingModelMissing)
+			} else {
+				assert.NotContains(t, codes(got), core.FindingModelMissing)
+			}
+		})
+	}
 }

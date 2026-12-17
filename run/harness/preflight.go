@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/viktordanov/uah-core/harness/llm/provider"
 	"github.com/viktordanov/uah-core/run/core"
 )
 
@@ -46,13 +47,12 @@ func (c *checker) check(req core.Request) ([]core.Finding, error) {
 			"workspace .env sets %s, which can redirect the model endpoint or credentials (override with --allow-dotenv)",
 			strings.Join(risky, ", "))))
 	}
-	// Only the openai provider has a default model in the runner; the others
-	// would fail after starting with "model must be set".
-	if req.Model == "" && req.Provider != "openai" {
+	p, _ := provider.Lookup(req.Provider)
+	if req.Model == "" && p.DefaultModel == "" {
 		findings = append(findings, blocking(core.FindingModelMissing,
 			fmt.Sprintf("provider %s has no default model; pass --model", req.Provider)))
 	}
-	auth, err := c.checkAuth(req.Provider)
+	auth, err := c.checkAuth(req.Provider, p.APIKeyEnvironment)
 	if err != nil {
 		return nil, err
 	}
@@ -99,22 +99,21 @@ func isRiskyEnv(name string) bool {
 		strings.HasSuffix(upper, "_PROXY")
 }
 
-var apiKeyEnv = map[string]string{
-	"openai":     "OPENAI_API_KEY",
-	"openrouter": "OPENROUTER_API_KEY",
-	"fireworks":  "FIREWORKS_API_KEY",
-}
-
-func (c *checker) checkAuth(provider string) ([]core.Finding, error) {
-	switch provider {
-	case "openai-codex":
+func (c *checker) checkAuth(name, env string) ([]core.Finding, error) {
+	switch name {
+	case provider.Codex:
 		return c.checkCodexAuth()
-	case "ollama":
+	case provider.Ollama:
 		return nil, nil
 	}
-	env := apiKeyEnv[provider]
-	if strings.TrimSpace(c.getenv("UAH_LLM_API_KEY")) == "" && strings.TrimSpace(c.getenv(env)) == "" {
-		return []core.Finding{blocking(core.FindingAuthMissing, fmt.Sprintf("provider %s needs %s or UAH_LLM_API_KEY", provider, env))}, nil
+	if strings.TrimSpace(c.getenv("UAH_LLM_API_KEY")) != "" {
+		return nil, nil
+	}
+	if env == "" {
+		return []core.Finding{blocking(core.FindingAuthMissing, fmt.Sprintf("provider %s needs UAH_LLM_API_KEY", name))}, nil
+	}
+	if strings.TrimSpace(c.getenv(env)) == "" {
+		return []core.Finding{blocking(core.FindingAuthMissing, fmt.Sprintf("provider %s needs %s or UAH_LLM_API_KEY", name, env))}, nil
 	}
 
 	return nil, nil

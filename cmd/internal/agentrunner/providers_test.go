@@ -109,3 +109,12 @@ func TestRunnerCodexUsesSubscriptionWithoutAPIKey(t *testing.T) {
 		t.Fatal("credential leaked into session output")
 	}
 }
+
+func TestRunnerInvalidAttemptsReturnNoClient(t *testing.T) {
+	for _, p := range DefaultProviders() {
+		client, err := p.NewClient("key", p.BaseURL, -1, func(string) string { return "" })
+		if err == nil || client != nil {
+			t.Errorf("%s: client %T, err %v", p.Name, client, err)
+		}
+	}
+}

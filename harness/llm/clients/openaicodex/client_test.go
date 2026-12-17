@@ -166,12 +166,12 @@ func TestClientUnauthorizedDoesNotFallback(t *testing.T) {
 
 func TestClientConfigurationValidation(t *testing.T) {
 	for _, url := range []string{"", BaseURL, BaseURL + "/", "http://127.0.0.1:1234/codex", "http://[::1]:1234"} {
-		if _, err := validateBaseURL(url); err != nil {
+		if _, err := ValidateBaseURL(url); err != nil {
 			t.Errorf("rejected %q: %v", url, err)
 		}
 	}
 	for _, url := range []string{"https://api.openai.com/v1", "http://chatgpt.com/backend-api/codex", "https://chatgpt.com.evil.example/backend-api/codex", BaseURL + "?token=bad", BaseURL + "#fragment", "http://localhost:1234", "http://user:pass@127.0.0.1:1234", "file:///tmp/auth"} {
-		if _, err := validateBaseURL(url); err == nil {
+		if _, err := ValidateBaseURL(url); err == nil {
 			t.Errorf("accepted %q", url)
 		}
 	}

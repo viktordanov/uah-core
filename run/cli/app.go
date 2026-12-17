@@ -15,19 +15,20 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/viktordanov/uah-core/harness/llm/provider"
 	"github.com/viktordanov/uah-core/run/core"
 	"github.com/viktordanov/uah-core/run/harness"
 	"github.com/viktordanov/uah-core/run/stream"
 )
 
 const (
-	codexProvider     = "openai-codex"
+	codexProvider     = provider.Codex
 	defaultCodexModel = "gpt-6-sol"
 )
 
 var (
 	efforts   = []string{"low", "medium", "high", "xhigh", "max"}
-	providers = []string{"openai", codexProvider, "openrouter", "fireworks", "ollama"}
+	providers = provider.Names()
 	logLevels = map[string]slog.Level{"debug": slog.LevelDebug, "info": slog.LevelInfo, "warn": slog.LevelWarn, "error": slog.LevelError}
 )
 

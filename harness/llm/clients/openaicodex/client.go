@@ -10,11 +10,12 @@ import (
 	"strings"
 
 	"github.com/viktordanov/uah-core/harness/llm"
+	"github.com/viktordanov/uah-core/harness/llm/provider"
 	"github.com/viktordanov/uah-core/harness/llm/responsesapi"
 	"github.com/viktordanov/uah-core/harness/primitives"
 )
 
-const BaseURL = "https://chatgpt.com/backend-api/codex"
+const BaseURL = provider.CodexURL
 
 type Config struct {
 	AccessToken string
@@ -34,7 +35,7 @@ type Client struct {
 var _ llm.Adapter = (*Client)(nil)
 
 func NewClient(config Config) (*Client, error) {
-	baseURL, err := validateBaseURL(config.BaseURL)
+	baseURL, err := ValidateBaseURL(config.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +88,9 @@ func (client *Client) Respond(ctx context.Context, request llm.Request, options 
 
 func (client *Client) Close() error { return client.remote.Close() }
 
-func validateBaseURL(value string) (string, error) {
+// ValidateBaseURL accepts the Codex backend or an explicit loopback IP endpoint.
+// Hosts use the same check for model discovery and requests.
+func ValidateBaseURL(value string) (string, error) {
 	value = strings.TrimRight(strings.TrimSpace(value), "/")
 	if value == "" || value == BaseURL {
 		return BaseURL, nil
@@ -100,5 +103,5 @@ func validateBaseURL(value string) (string, error) {
 			return value, nil
 		}
 	}
-	return "", errors.New("codex base URL must be https://chatgpt.com/backend-api/codex or an explicit loopback IP endpoint")
+	return "", errors.New("codex base URL must be " + BaseURL + " or an explicit loopback IP endpoint")
 }
