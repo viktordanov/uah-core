@@ -103,27 +103,30 @@ func decodeRecords(reader io.Reader, value storedState, offsets *[]int64) (store
 	itemCount := int(value.itemSequence)
 	inheritedItemCount := 0
 	var offset int64
+	// Unmarshal needs an address. Reuse the envelope, clearing it each
+	// time so earlier records keep their own data and missing fields stay zero.
+	var one recordLine
 	for lineIndex := 0; scanner.Scan(); lineIndex++ {
 		line := scanner.Bytes()
 		start := offset
 		offset += int64(len(line)) + 1
-		var one recordLine
+		one = recordLine{}
 		decoded := json.Unmarshal(line, &one) == nil && one.Data != nil
-		var record logRecord
-		if decoded {
-			record.Type = one.Type
-		} else {
-			one.Data = new(recordFields)
+		var data jsontext.Value
+		if !decoded {
+			var record logRecord
 			if err := json.Unmarshal(line, &record); err != nil {
 				return storedState{}, 0, fmt.Errorf("decode record %d: %w", lineIndex+1, err)
 			}
+			one = recordLine{Type: record.Type, Data: new(recordFields)}
+			data = record.Data
 		}
-		switch record.Type {
+		switch one.Type {
 		case recordSession:
 			if tail || lineIndex != 0 {
 				return storedState{}, 0, fmt.Errorf("session record must be first")
 			}
-			header, err := recordData(decoded, one.Data.sessionRecord, record.Data)
+			header, err := recordData(decoded, one.Data.sessionRecord, data)
 			if err != nil {
 				return storedState{}, 0, fmt.Errorf("decode session record: %w", err)
 			}
@@ -146,7 +149,7 @@ func decodeRecords(reader io.Reader, value storedState, offsets *[]int64) (store
 			if !tail && lineIndex == 0 {
 				return storedState{}, 0, fmt.Errorf("session record must be first")
 			}
-			itemValue, err := recordData(decoded, one.Data.itemRecord, record.Data)
+			itemValue, err := recordData(decoded, one.Data.itemRecord, data)
 			if err != nil {
 				return storedState{}, 0, fmt.Errorf("decode item record: %w", err)
 			}
@@ -180,19 +183,19 @@ func decodeRecords(reader io.Reader, value storedState, offsets *[]int64) (store
 				inheritedItemCount = itemCount
 			}
 			one.Data.itemRecord = itemValue
-			records = append(records, recordLine{Type: recordItem, Data: one.Data})
+			records = append(records, one)
 		case recordOperation:
 			if !tail && lineIndex == 0 {
 				return storedState{}, 0, fmt.Errorf("session record must be first")
 			}
-			update, err := recordData(decoded, one.Data.operationRecord, record.Data)
+			update, err := recordData(decoded, one.Data.operationRecord, data)
 			if err != nil {
 				return storedState{}, 0, fmt.Errorf("decode operation record: %w", err)
 			}
 			one.Data.operationRecord = update
-			records = append(records, recordLine{Type: recordOperation, Data: one.Data})
+			records = append(records, one)
 		default:
-			return storedState{}, 0, fmt.Errorf("unsupported record type %q", record.Type)
+			return storedState{}, 0, fmt.Errorf("unsupported record type %q", one.Type)
 		}
 	}
 

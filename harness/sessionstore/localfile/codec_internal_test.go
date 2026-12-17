@@ -665,6 +665,8 @@ func decodeCases(tb testing.TB) map[string][]byte {
 		"session not first":      join(header, header),
 		"operation first":        ready,
 		"unknown operation":      join(header, ready),
+		"item then missing type": join(header, turn, []byte(`{"data":{}}`+"\n")),
+		"no data after fallback": join(header, with(turn, `"Version":"two"`), []byte(`{"type":"item"}`+"\n")),
 		"session without data":   []byte(`{"type":"session"}` + "\n"),
 		"item with null data":    join(header, []byte(`{"type":"item","data":null}`+"\n")),
 	}
