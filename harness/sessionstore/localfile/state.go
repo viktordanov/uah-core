@@ -344,6 +344,11 @@ func (state storedState) resumeAfter(externalInputIDs []inbox.ID, pending map[op
 		// status may reach the disk before a smaller operation marker.
 		// Resuming the previous ready state then would run it twice.
 		if unrecorded {
+			// A later status can make an earlier terminal update pending
+			// again. Give the coordinator its own copy of any shared state.
+			if shareableTerminalState(&value) {
+				value.State = value.State.Clone()
+			}
 			operations = append(operations, value)
 		}
 	}

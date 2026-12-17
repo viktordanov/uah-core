@@ -106,11 +106,12 @@ func decodeRecords(reader io.Reader, value storedState, offsets *[]int64) (store
 	// Unmarshal needs an address. Reuse the envelope, clearing it each
 	// time so earlier records keep their own data and missing fields stay zero.
 	var one recordLine
+	var buffers replayBuffers
 	for lineIndex := 0; scanner.Scan(); lineIndex++ {
 		line := scanner.Bytes()
 		start := offset
 		offset += int64(len(line)) + 1
-		one = recordLine{}
+		one = recordLine{Data: buffers.take(line)}
 		decoded := json.Unmarshal(line, &one) == nil && one.Data != nil
 		var data jsontext.Value
 		if !decoded {
@@ -183,6 +184,7 @@ func decodeRecords(reader io.Reader, value storedState, offsets *[]int64) (store
 				inheritedItemCount = itemCount
 			}
 			one.Data.itemRecord = itemValue
+			buffers.reported(itemValue.Operations)
 			records = append(records, one)
 		case recordOperation:
 			if !tail && lineIndex == 0 {
@@ -193,6 +195,7 @@ func decodeRecords(reader io.Reader, value storedState, offsets *[]int64) (store
 				return storedState{}, 0, fmt.Errorf("decode operation record: %w", err)
 			}
 			one.Data.operationRecord = update
+			buffers.saved(&one.Data.Operation)
 			records = append(records, one)
 		default:
 			return storedState{}, 0, fmt.Errorf("unsupported record type %q", one.Type)
