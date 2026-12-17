@@ -106,15 +106,17 @@ asynchronous and durable:
   of a call that runs past the hold. `CallHold` gives a call a hold of its own, such as a
   wait that blocks until a job ends, with no heartbeats until it passes.
 
-The repository has:
+## Source map
 
-- [harness/](harness/): the library.
+See [Contributing](CONTRIBUTING.md) for tests, benchmarks and maintenance. [AGENTS.md](AGENTS.md) gives agents the same starting points.
+
+- `harness/` contains the [runtime components](#components) and the [coordinator loop](harness/coordinator/loop.go).
 - [cmd/uah-core-runner](cmd/uah-core-runner/): a headless runner that executes
   one request and writes the session as JSONL.
 - [run/](run/): the uagent supervisor, event types, locks, run records and
   [stream format](run/stream/). Import `github.com/viktordanov/uah-core/run/harness`
   to provide your own backend.
-- [cmd/uagent](cmd/uagent/): run a task with the supervisor. Install both
+- [cmd/uagent](cmd/uagent/main.go): run a task with the supervisor. Install both
   commands with `go install ./cmd/...` from this checkout.
 
 ## Origins
@@ -147,7 +149,7 @@ and does not follow unreal-agent.
   the translator formats these into a model-facing result.
 - **Operation**: a serializable description of work produced by a tool translator
   for asynchronous execution. Implementations are encouraged to use the available
-  [primitives](harness/primitives/).
+  [primitives](harness/primitives/primitive_dispatch.go).
 
 ## Components
 
