@@ -3,6 +3,7 @@ package responsesapi
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -160,6 +161,47 @@ func TestLateFunctionResultAfterSearch(t *testing.T) {
 				t.Fatalf("lost late reply: %s", input)
 			}
 		}
+	}
+}
+
+func TestLegacySearchAfterLateFunction(t *testing.T) {
+	// No CallType in this history. A loaded schema can only belong to the
+	// search, even though the earlier function finished first.
+	items := []llm.Item{
+		{Type: llm.ItemToolCall, Data: llm.ToolCall{CallID: "same", Name: "Bash", Arguments: "{}"}},
+		{Type: llm.ItemToolResult, Data: llm.ToolResult{CallID: "same", Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: "running"}}}},
+		{Type: llm.ItemToolCall, Data: llm.ToolCall{CallID: "same", Name: "tool_search", Search: true, Arguments: "{}"}},
+		{Type: llm.ItemToolResult, Data: llm.ToolResult{CallID: "same", Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: "late reply"}}}},
+		{Type: llm.ItemToolResult, Data: llm.ToolResult{CallID: "same", Output: []llm.ToolResultOutput{{Kind: llm.ToolResultTool, Value: `{"Type":"function","Name":"docs"}`}}}},
+	}
+	if eager := llm.InputForTools(items, nil); len(eager) != 3 || !reflect.DeepEqual(eager[2], items[3]) {
+		t.Errorf("eager input lost the function reply: %+v", eager)
+	}
+	var cache InputCache
+	// An incomplete prefix still pairs by order. Completing the search
+	// must invalidate the cached kind of the preceding result.
+	if _, err := cache.encode(items[:4]); err != nil {
+		t.Fatal(err)
+	}
+	for _, encode := range []func([]llm.Item) (requestInputItems, error){requestInput, cache.encode, cache.encode} {
+		got, err := encode(items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got[3]), "late reply") || !strings.Contains(string(got[4]), "tool_search_output") {
+			t.Fatalf("wrong result kinds: %s", got)
+		}
+	}
+}
+
+func TestLegacySearchStopsAtReusedID(t *testing.T) {
+	search := llm.Item{Type: llm.ItemToolCall, Data: llm.ToolCall{CallID: "id", Name: "tool_search", Search: true, Arguments: "{}"}}
+	empty := llm.Item{Type: llm.ItemToolResult, Data: llm.ToolResult{CallID: "id"}}
+	loaded := llm.Item{Type: llm.ItemToolResult, Data: llm.ToolResult{CallID: "id", Output: []llm.ToolResultOutput{
+		{Kind: llm.ToolResultTool, Value: `{"Type":"function","Name":"docs"}`},
+	}}}
+	if eager := llm.InputForTools([]llm.Item{search, empty, search, loaded}, nil); len(eager) != 0 {
+		t.Fatalf("later search changed an earlier reply: %+v", eager)
 	}
 }
 

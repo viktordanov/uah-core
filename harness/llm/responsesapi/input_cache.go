@@ -49,7 +49,7 @@ func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
 	writer := keyWriter{h: sha256.New()}
 	budget := maxInputBytes
 	for i, item := range items {
-		kind := kinds.Observe(item)
+		kind := kinds.Observe(items, i)
 		if i < len(keys) && i < len(previous) {
 			writer.key(&keys[i], item, kind)
 			if keys[i] == previous[i] {

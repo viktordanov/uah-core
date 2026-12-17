@@ -137,7 +137,7 @@ func requestInput(items []llm.Item) (requestInputItems, error) {
 	converted := make(requestInputItems, 0, len(items))
 	var kinds llm.CallTypes
 	for index, item := range items {
-		input, err := requestInputItem(item, kinds.Observe(item))
+		input, err := requestInputItem(item, kinds.Observe(items, index))
 		if err != nil {
 			return nil, fmt.Errorf("input item %d: %w", index, err)
 		}

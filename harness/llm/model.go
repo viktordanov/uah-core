@@ -70,7 +70,7 @@ type ToolResult struct {
 	CallID string
 	Output []ToolResultOutput
 	// CallType distinguishes overlapping calls with the same ID. Older
-	// inputs omit it and pair results in input order.
+	// inputs omit it and use the loaded schemas or input order.
 	CallType ToolType `json:",omitzero"`
 }
 
@@ -192,7 +192,10 @@ func (request Request) WithoutConfigurationUpdates() Request {
 // CallTypes resolves result types in input order. The zero value tracks
 // only nonstandard calls. A coordinator that knows the originating turn
 // supplies CallType directly, even when a result finishes out of order.
-type CallTypes map[string]ToolType
+type CallTypes struct {
+	pending map[string]ToolType
+	early   map[int]bool // legacy function results preceding a loaded search reply
+}
 
 func (c ToolCall) Type() ToolType {
 	switch {
@@ -205,32 +208,69 @@ func (c ToolCall) Type() ToolType {
 	}
 }
 
-// Observe returns the type for a call or its result. A legacy search
-// consumes one reply, never all later results with that ID.
-func (k *CallTypes) Observe(item Item) ToolType {
-	switch x := item.Data.(type) {
+// Observe returns the type for a call or its result. Walk one input in
+// order. A legacy search consumes one reply, never all later results
+// with that ID.
+func (k *CallTypes) Observe(items []Item, i int) ToolType {
+	switch x := items[i].Data.(type) {
 	case ToolCall:
 		kind := x.Type()
 		if kind == ToolFunction {
-			delete(*k, x.CallID)
+			delete(k.pending, x.CallID)
 		} else {
-			if *k == nil {
-				*k = make(CallTypes)
+			if k.pending == nil {
+				k.pending = make(map[string]ToolType)
 			}
-			(*k)[x.CallID] = kind
+			k.pending[x.CallID] = kind
 		}
 		return kind
 	case ToolResult:
 		kind := x.CallType
 		if kind == "" {
-			kind = (*k)[x.CallID]
+			kind = k.pending[x.CallID]
 		}
-		if kind == ToolSearch {
-			delete(*k, x.CallID)
+		if kind != ToolSearch {
+			return kind
 		}
-		return kind
+		if !searchReply(x) {
+			if k.early == nil {
+				k.early = beforeSearchReply(items, i)
+			}
+			if k.early[i] {
+				return ToolFunction
+			}
+		}
+		delete(k.pending, x.CallID)
+		return ToolSearch
 	}
 	return ""
+}
+
+// Only legacy inputs with ambiguous replies need this one backward pass.
+// A loaded schema identifies the actual search reply. Stop at the call
+// so later uses of an ID can never reclassify earlier replies.
+func beforeSearchReply(items []Item, start int) map[int]bool {
+	early := make(map[int]bool)
+	loaded := make(map[string]bool)
+	for i := len(items) - 1; i >= start; i-- {
+		switch x := items[i].Data.(type) {
+		case ToolCall:
+			delete(loaded, x.CallID)
+		case ToolResult:
+			if searchReply(x) {
+				loaded[x.CallID] = true
+			} else if loaded[x.CallID] && x.CallType == "" {
+				early[i] = true
+			}
+		}
+	}
+	return early
+}
+
+func searchReply(r ToolResult) bool {
+	return r.CallType == ToolSearch || slices.ContainsFunc(r.Output, func(o ToolResultOutput) bool {
+		return o.Kind == ToolResultTool
+	})
 }
 
 // InputForTools leaves out discovery exchanges when a request offers
@@ -255,9 +295,9 @@ func InputForTools(items []Item, tools []Tool) []Item {
 	out := make([]Item, 0, len(items))
 	out = append(out, items[:start]...)
 	var kinds CallTypes
-	for _, item := range items[start:] {
-		if kinds.Observe(item) != ToolSearch {
-			out = append(out, item)
+	for i := start; i < len(items); i++ {
+		if kinds.Observe(items, i) != ToolSearch {
+			out = append(out, items[i])
 		}
 	}
 	return out
