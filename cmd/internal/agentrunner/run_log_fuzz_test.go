@@ -84,6 +84,7 @@ func FuzzRunLogMatchesExecution(f *testing.F) {
 			var history []sessionstore.Item
 			var allLogged []sessionstore.Item
 			var previousLog []byte
+			var interruptedTurn session.TurnID
 			logDirectory := filepath.Join(workspace, "logs")
 			for run := range 3 {
 				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -162,6 +163,17 @@ func FuzzRunLogMatchesExecution(f *testing.F) {
 					if !bytes.HasPrefix(logged, stdout.Bytes()) || len(logged) == stdout.Len() {
 						t.Fatal("file log did not preserve the record whose stdout write failed")
 					}
+					// The response is durable, but stdout failed before its calls got
+					// a status. Only these calls must resume with an unknown outcome.
+					missed := decodeLogItems(t, logged[stdout.Len():])
+					if len(missed) != 1 {
+						t.Fatalf("failed stdout write left %d records, want one", len(missed))
+					}
+					response, ok := missed[0].Data.(sessionstore.ModelResponse)
+					if !ok || response.Response.ID != responses[failAt].ID {
+						t.Fatal("stdout failed on the wrong model response")
+					}
+					interruptedTurn = response.TurnID
 				} else if !bytes.Equal(logged, stdout.Bytes()) {
 					t.Fatal("file log differs from stdout")
 				}
@@ -179,7 +191,7 @@ func FuzzRunLogMatchesExecution(f *testing.F) {
 				}
 				history = nextHistory
 				allLogged = append(allLogged, items...)
-				assertExecutionLog(t, allLogged, returned, requests, text, skillContent, validCalls, run+1, run > 0 || mode == 0)
+				assertExecutionLog(t, allLogged, returned, requests, text, skillContent, validCalls, interruptedTurn, run+1, run > 0 || mode == 0)
 				if run > 0 {
 					resumed, err := store.Resume(t.Context(), id)
 					if err != nil || len(resumed.Operations) != 0 {
@@ -194,7 +206,7 @@ func FuzzRunLogMatchesExecution(f *testing.F) {
 	})
 }
 
-func assertExecutionLog(t *testing.T, items []sessionstore.Item, returned []llm.Response, requests int, text, skillContent string, validCalls map[string]bool, runs int, settled bool) {
+func assertExecutionLog(t *testing.T, items []sessionstore.Item, returned []llm.Response, requests int, text, skillContent string, validCalls map[string]bool, interruptedTurn session.TurnID, runs int, settled bool) {
 	t.Helper()
 	var responses []llm.Response
 	var turns []session.Turn
@@ -262,7 +274,13 @@ func assertExecutionLog(t *testing.T, items []sessionstore.Item, returned []llm.
 			if turnID, exists := calls[value.CallID]; !exists || value.TurnID != turnID {
 				t.Fatalf("tool status preceded its call or changed turn: %#v", value)
 			}
-			if !validCalls[value.CallID] {
+			if value.TurnID == interruptedTurn {
+				_, duplicate := statuses[value.CallID]
+				want := tool.CallStatus{Error: operation.ErrUnknownOutcome.Error()}
+				if runs == 1 || duplicate || !reflect.DeepEqual(value.Status, want) || len(value.Operations) != 0 {
+					t.Fatalf("expected one unknown outcome on resume: %#v", value)
+				}
+			} else if !validCalls[value.CallID] {
 				if value.Status.Error == "" || len(value.Operations) != 0 || len(value.Status.WaitingFor) != 0 {
 					t.Fatalf("invalid call was not recorded as an error: %#v", value)
 				}
@@ -300,7 +318,7 @@ func assertExecutionLog(t *testing.T, items []sessionstore.Item, returned []llm.
 	if settled {
 		for callID := range calls {
 			status, exists := statuses[callID]
-			if !exists || validCalls[callID] && status.Operations[0].Status != operation.StatusCompleted {
+			if !exists || validCalls[callID] && status.TurnID != interruptedTurn && status.Operations[0].Status != operation.StatusCompleted {
 				t.Fatalf("settled execution lost the result for call %q", callID)
 			}
 		}

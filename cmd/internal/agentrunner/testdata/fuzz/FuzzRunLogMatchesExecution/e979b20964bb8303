@@ -1,0 +1,8 @@
+go test fuzz v1
+[]byte("70")
+string("0")
+uint64(1000000)
+uint64(333296)
+uint64(200000)
+uint64(1000000)
+uint64(500000)
