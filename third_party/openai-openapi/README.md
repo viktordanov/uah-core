@@ -1,15 +1,35 @@
-# OpenAI OpenAPI specification
+# OpenAI Responses bindings
 
-This directory vendors the OpenAI OpenAPI specification from
-[`openai/openai-openapi`](https://github.com/openai/openai-openapi).
+[pin](pin) records the exact [upstream](https://github.com/openai/openai-openapi)
+commit and SHA-256 of `openapi.yaml`. The [generator](../../internal/openaiapi/generate.sh)
+pins `oapi-codegen`, selects `createResponse` and excludes unrelated webhook
+routes whose aliases would otherwise reference pruned schemas.
 
-- Revision: `dc708bbe9a149bc35132c567ef3a3fdd7a24ab49`
-- Source: `https://raw.githubusercontent.com/openai/openai-openapi/dc708bbe9a149bc35132c567ef3a3fdd7a24ab49/openapi.yaml`
-- SHA-256: `ab0c5306e390c64efbf50bbf71f02aa0dad2dafcaa96066a592186daa6103b87`
-- Generator: `github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.8.0`
+From the module root, run `make openai-check` to verify the vendored digest
+and reproduce `types.gen.go`. CI does this on Linux. No request goes to the
+model service. Go may need to download the pinned generator on the first run.
 
-Run `go generate ./internal/openaiapi` from the repository root after updating
-the pinned specification. Generation selects the `createResponse` operation and
-removes the unrelated top-level webhook routes before invoking `oapi-codegen`;
-otherwise its operation filter emits request-body aliases for excluded webhook
-schemas.
+To evaluate an upstream revision, use its full lowercase commit hash.
+
+```sh
+make openai-check OPENAI_REV="$revision"
+```
+
+The check fetches the schema from the upstream commit, prints its digest,
+regenerates bindings and runs the provider and runner tests in a temporary
+copy. It includes local adapter changes so you can resolve a breaking change
+and repeat the check. It leaves the checkout alone.
+
+Review the upstream change and verify the digest independently. To apply it,
+start with a clean schema, pin and generated file. Use the same revision.
+
+```sh
+make openai-update OPENAI_REV="$revision" OPENAI_SHA256="$digest"
+git diff -- third_party/openai-openapi internal/openaiapi
+make test check build
+```
+
+The update repeats the checks and copies those three files back only after
+they pass. Review the diff, add wire tests for new behavior and check the
+embedded host before releasing core. This workflow never changes the model
+catalog, signs in, commits or publishes.

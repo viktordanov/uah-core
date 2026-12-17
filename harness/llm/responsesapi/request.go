@@ -252,7 +252,7 @@ func requestTool(source llm.Tool) (openaiapi.Tool, error) {
 	case llm.ToolHosted:
 		switch source.Name {
 		case "web_search":
-			converted = openaiapi.WebSearchTool{Type: openaiapi.WebSearch}
+			converted = openaiapi.WebSearchTool{Type: openaiapi.WebSearchToolType(source.Name)}
 		default:
 			return openaiapi.Tool{}, fmt.Errorf("unsupported hosted tool name %q", source.Name)
 		}

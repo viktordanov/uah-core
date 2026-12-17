@@ -28,6 +28,8 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: make test check build
+      - if: runner.os == 'Linux'
+        run: make openai-check
 
   fuzz:
     name: Fuzzing (${{ matrix.target }})

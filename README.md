@@ -49,6 +49,8 @@ asynchronous and durable:
   settings and usage conversion. Hosts supply their transport and login
   policy. Add an ordinary key-based Responses endpoint in
   [the catalog](harness/llm/provider/catalog.go), then check both hosts.
+  Use the [OpenAPI update workflow](third_party/openai-openapi/README.md)
+  to check upstream schema changes in an isolated copy.
   Keep provider-specific behavior in a client and test it separately.
   It encodes the selected input variants directly and supports custom tools
   with free-form input. An optional `responsesapi.InputCache` shares a
