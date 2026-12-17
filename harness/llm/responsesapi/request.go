@@ -135,41 +135,15 @@ func (pos *inputPosition) MarshalJSONTo(enc *jsontext.Encoder) error {
 
 func requestInput(items []llm.Item) (requestInputItems, error) {
 	converted := make(requestInputItems, 0, len(items))
-	var kinds callKinds
+	var kinds llm.CallTypes
 	for index, item := range items {
-		kinds.observe(item)
-		input, err := requestInputItem(item, kinds)
+		input, err := requestInputItem(item, kinds.Observe(item))
 		if err != nil {
 			return nil, fmt.Errorf("input item %d: %w", index, err)
 		}
 		converted = append(converted, input)
 	}
 	return converted, nil
-}
-
-// Remember nonstandard calls in input order. A later function can
-// reuse an ID from an earlier turn without changing that earlier output.
-type callKinds map[string]llm.ToolType
-
-func (k *callKinds) observe(item llm.Item) {
-	call, ok := item.Data.(llm.ToolCall)
-	if !ok {
-		return
-	}
-	if !call.Custom && !call.Search {
-		if *k != nil {
-			delete(*k, call.CallID)
-		}
-		return
-	}
-	if *k == nil {
-		*k = make(callKinds)
-	}
-	if call.Search {
-		(*k)[call.CallID] = llm.ToolSearch
-	} else {
-		(*k)[call.CallID] = llm.ToolCustom
-	}
 }
 
 // configurationUpdateItem encodes an update as Codex sends it, which the

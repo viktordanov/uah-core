@@ -11,6 +11,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/viktordanov/uah-core/harness/contextbuilder"
 	"github.com/viktordanov/uah-core/harness/inbox"
 	"github.com/viktordanov/uah-core/harness/llm"
 	"github.com/viktordanov/uah-core/harness/operation"
@@ -351,7 +352,7 @@ func (current *coordinator) addToolProgress(key toolCallKey, waited time.Duratio
 			text += "\nOutput so far:\n" + output
 		}
 	}
-	current.dependencies.ContextBuilder.AddToolResult(key.callID, []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: text}}, false)
+	current.addResult(call.toolCall, []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: text}}, false)
 }
 
 // durationText is a duration in words, such as "5 minutes" or "90 seconds".
@@ -913,6 +914,13 @@ func (current *coordinator) toolCallOperationsAreTerminal(
 	return true
 }
 
+// Only the coordinator has both the turn and the call ID.
+func (current *coordinator) addResult(call llm.ToolCall, output []llm.ToolResultOutput, running bool) {
+	contextbuilder.AddResult(current.dependencies.ContextBuilder, llm.ToolResult{
+		CallID: call.CallID, CallType: call.Type(), Output: output,
+	}, running)
+}
+
 func (current *coordinator) addToolResultToLocalState(
 	status sessionstore.ToolCallStatus,
 ) error {
@@ -926,7 +934,7 @@ func (current *coordinator) addToolResultToLocalState(
 	translator, exists := current.dependencies.Tools.Resolve(call.toolCall.Name)
 	if !exists {
 		if !toolCallRequiresTranslator(status) {
-			current.dependencies.ContextBuilder.AddToolResult(status.CallID, []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: status.Status.Error}}, false)
+			current.addResult(call.toolCall, []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: status.Status.Error}}, false)
 			current.finishToolCall(status.TurnID, status.CallID)
 		}
 		return nil
@@ -948,11 +956,7 @@ func (current *coordinator) addToolResultToLocalState(
 		return fmt.Errorf("add tool call %q result to context: %w", status.CallID, err)
 	}
 	running := !current.toolCallOperationsAreTerminal(status.TurnID, status.CallID)
-	current.dependencies.ContextBuilder.AddToolResult(
-		status.CallID,
-		result.Output,
-		running,
-	)
+	current.addResult(call.toolCall, result.Output, running)
 	if !running {
 		current.finishToolCall(status.TurnID, status.CallID)
 	}

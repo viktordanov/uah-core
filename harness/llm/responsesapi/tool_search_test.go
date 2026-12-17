@@ -134,6 +134,61 @@ func TestSearchOutputCacheAndReusedCallID(t *testing.T) {
 	}
 }
 
+func TestLateFunctionResultAfterSearch(t *testing.T) {
+	// A request built without explicit result types still has just one
+	// search reply. A slow function's late output must survive both paths.
+	result := func(text string) llm.Item {
+		return llm.Item{Type: llm.ItemToolResult, Data: llm.ToolResult{CallID: "same",
+			Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: text}}}}
+	}
+	items := []llm.Item{
+		{Type: llm.ItemToolCall, Data: llm.ToolCall{CallID: "same", Name: "Bash", Arguments: "{}"}},
+		result("running"),
+		{Type: llm.ItemToolCall, Data: llm.ToolCall{CallID: "same", Name: "tool_search", Search: true, Arguments: "{}"}},
+		{Type: llm.ItemToolResult, Data: llm.ToolResult{CallID: "same"}},
+		result("late reply"),
+	}
+	var cache InputCache
+	for _, view := range [][]llm.Item{items, llm.InputForTools(items, nil)} {
+		for _, encode := range []func([]llm.Item) (requestInputItems, error){requestInput, cache.encode, cache.encode} {
+			input, err := encode(view)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := string(input[len(input)-1])
+			if !strings.Contains(last, "function_call_output") || !strings.Contains(last, "late reply") {
+				t.Fatalf("lost late reply: %s", input)
+			}
+		}
+	}
+}
+
+func TestSearchCacheUsesTheOriginatingCall(t *testing.T) {
+	// Identical IDs and payloads, with only the order of completion changing.
+	// Reusing cached bytes for the wrong kind would silently lose the text.
+	result := func(kind llm.ToolType) llm.Item {
+		return llm.Item{Type: llm.ItemToolResult, Data: llm.ToolResult{
+			CallID: "id", CallType: kind, Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: "done"}},
+		}}
+	}
+	items := []llm.Item{
+		{Type: llm.ItemToolCall, Data: llm.ToolCall{CallID: "id", Name: "Bash", Arguments: "{}"}},
+		{Type: llm.ItemToolCall, Data: llm.ToolCall{CallID: "id", Name: "tool_search", Search: true, Arguments: "{}"}},
+		result(llm.ToolFunction), result(llm.ToolSearch),
+	}
+	var cache InputCache
+	for _, fn := range []int{2, 3, 2} {
+		got, err := cache.encode(items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got[fn]), "function_call_output") || !strings.Contains(string(got[5-fn]), "tool_search_output") {
+			t.Fatalf("wrong result kinds: %s", got)
+		}
+		items[2], items[3] = items[3], items[2]
+	}
+}
+
 func TestMalformedClientSearch(t *testing.T) {
 	for _, raw := range []string{`"arguments":{}`, `"arguments":null,"call_id":"c"`, `"arguments":[],"call_id":"c"`} {
 		_, err := decodeResponse([]byte(`{"status":"completed","output":[{"type":"tool_search_call","execution":"client","status":"completed",` + raw + `}]}`))

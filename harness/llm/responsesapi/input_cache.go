@@ -43,21 +43,21 @@ func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
 	cache.mu.Lock()
 	previous, values, epoch := cache.items, cache.encoded, cache.epoch
 	cache.mu.Unlock()
-	var kinds callKinds
+	var kinds llm.CallTypes
 	encoded := make(requestInputItems, len(items))
 	keys := make([]inputKey, min(len(items), maxInputItems))
 	writer := keyWriter{h: sha256.New()}
 	budget := maxInputBytes
 	for i, item := range items {
-		kinds.observe(item)
+		kind := kinds.Observe(item)
 		if i < len(keys) && i < len(previous) {
-			writer.key(&keys[i], item, kinds)
+			writer.key(&keys[i], item, kind)
 			if keys[i] == previous[i] {
 				encoded[i] = values[i]
 			}
 		}
 		if encoded[i] == nil {
-			input, err := requestInputItem(item, kinds)
+			input, err := requestInputItem(item, kind)
 			if err != nil {
 				return nil, fmt.Errorf("input item %d: %w", i, err)
 			}
@@ -69,7 +69,7 @@ func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
 				keys = keys[:i]
 			} else if i >= len(previous) {
 				// For new items, hash only what fits in the cache.
-				writer.key(&keys[i], item, kinds)
+				writer.key(&keys[i], item, kind)
 			}
 		}
 	}
@@ -107,7 +107,7 @@ func (w *keyWriter) text(value string) {
 	}
 }
 
-func (w *keyWriter) key(out *inputKey, item llm.Item, kinds callKinds) {
+func (w *keyWriter) key(out *inputKey, item llm.Item, kind llm.ToolType) {
 	w.h.Reset()
 	w.text(string(item.Type))
 	w.text(item.ProviderID)
@@ -133,7 +133,7 @@ func (w *keyWriter) key(out *inputKey, item llm.Item, kinds callKinds) {
 		w.text(data.Name)
 		w.text(data.Arguments)
 	case llm.ToolResult:
-		switch kinds[data.CallID] {
+		switch kind {
 		case llm.ToolSearch:
 			w.text("search_result")
 		case llm.ToolCustom:

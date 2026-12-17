@@ -142,3 +142,54 @@ func TestCoordinatorRestoresUnavailableToolCall(t *testing.T) {
 		})
 	}
 }
+
+// Replay can insert a response ahead of results staged while it was
+// in flight. Its search must never claim the other turn's error text.
+func TestRestoreOverlappingSearchResults(t *testing.T) {
+	response := func(turn session.TurnID, call llm.ToolCall) sessionstore.ModelResponse {
+		return sessionstore.ModelResponse{TurnID: turn, Response: llm.Response{
+			Output: []llm.Item{{Type: llm.ItemToolCall, Data: call}},
+		}}
+	}
+	slow := response("one", llm.ToolCall{CallID: "id", Name: "slow", Arguments: "{}"})
+	search := response("two", llm.ToolCall{CallID: "id", Name: "tool_search", Search: true, Arguments: "{}"})
+	answer := sessionstore.ToolCallStatus{TurnID: "one", CallID: "id", Status: tool.CallStatus{Error: "late reply"}}
+	miss := sessionstore.ToolCallStatus{TurnID: "two", CallID: "id", Status: tool.CallStatus{Error: "no hits"}}
+	for _, tc := range []struct {
+		name string
+		tail []any
+	}{
+		{"function finishes during model call", []any{answer, search, miss}},
+		{"function finishes first", []any{search, answer, miss}},
+		{"search finishes first", []any{search, miss, answer}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := emptyFakeStore()
+			store.items = []sessionstore.Item{
+				storedItem(1, sessionstore.ItemTurn, session.Turn{ID: "one", Type: session.TurnRegular}),
+				storedItem(2, sessionstore.ItemModelResponse, slow),
+				storedItem(3, sessionstore.ItemTurn, session.Turn{ID: "two", Type: session.TurnRegular}),
+			}
+			for i, value := range tc.tail {
+				kind := sessionstore.ItemToolCallStatus
+				if _, ok := value.(sessionstore.ModelResponse); ok {
+					kind = sessionstore.ItemModelResponse
+				}
+				store.items = append(store.items, storedItem(sessionstore.Sequence(i+4), kind, value))
+			}
+			builder := contextbuilder.NewBuilder()
+			current := newTestCoordinator(store, newTestInbox(t), newFakeOperationManager(), builder, tool.NewRegistry(tool.StaticTranslators{}))
+			if err := current.restore(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			built, err := builder.Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := llm.InputForTools(built.Request.Input, nil)
+			if len(input) != 3 || input[2].Data.(llm.ToolResult).Output[0].Value != "late reply" {
+				t.Fatalf("wrong function history after preamble: %+v", input[1:])
+			}
+		})
+	}
+}

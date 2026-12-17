@@ -26,6 +26,7 @@ type builder struct {
 	systemPrompt    string
 	committedPrefix []llm.Item
 	stagedSuffix    []llm.Item
+	search          bool
 }
 
 var _ Builder = (*builder)(nil)
@@ -93,7 +94,24 @@ func (current *builder) SetSystemPrompt(prompt string) {
 }
 
 func (current *builder) AddModelResponse(response llm.Response) {
+	// Responses precede results staged while the model was running. If
+	// this is the first search, identify those earlier function results
+	// before a reused call ID can pair them with the new search.
+	if !current.search && slices.ContainsFunc(response.Output, isSearchCall) {
+		current.search = true
+		for i, item := range current.stagedSuffix {
+			if r, ok := item.Data.(llm.ToolResult); ok && r.CallType == "" {
+				r.CallType = llm.ToolFunction
+				current.stagedSuffix[i].Data = r
+			}
+		}
+	}
 	current.committedPrefix = append(current.committedPrefix, response.Output...)
+}
+
+func isSearchCall(item llm.Item) bool {
+	call, ok := item.Data.(llm.ToolCall)
+	return ok && call.Search
 }
 
 func (current *builder) AddReasoning(reasoning llm.Reasoning) {
@@ -112,20 +130,28 @@ func (current *builder) AddToolResult(
 	payload []llm.ToolResultOutput,
 	running bool,
 ) {
+	current.AddResult(llm.ToolResult{CallID: callID, Output: payload}, running)
+}
+
+func (current *builder) AddResult(result llm.ToolResult, running bool) {
+	// Keep ordinary function histories byte-compatible.
+	if !current.search && result.CallType == llm.ToolFunction {
+		result.CallType = ""
+	}
 	runningOutput := []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: ToolCallRunningPayload}}
 	if running {
-		payload = runningOutput
+		result.Output = runningOutput
 	}
 	current.stagedSuffix = slices.DeleteFunc(current.stagedSuffix, func(item llm.Item) bool {
 		if item.Type != llm.ItemToolResult {
 			return false
 		}
-		result := item.Data.(llm.ToolResult)
-		return result.CallID == callID && slices.Equal(result.Output, runningOutput)
+		prior := item.Data.(llm.ToolResult)
+		return prior.CallID == result.CallID && prior.CallType == result.CallType && slices.Equal(prior.Output, runningOutput)
 	})
 	current.stagedSuffix = append(current.stagedSuffix, llm.Item{
 		Type: llm.ItemToolResult,
-		Data: llm.ToolResult{CallID: callID, Output: payload},
+		Data: result,
 	})
 }
 

@@ -47,3 +47,13 @@ type Builder interface {
 	Commit()
 	Build() (Result, error)
 }
+
+// AddResult preserves the originating call type in builders that support it.
+// Existing Builder implementations still receive the ID and output.
+func AddResult(b Builder, result llm.ToolResult, running bool) {
+	if typed, ok := b.(interface{ AddResult(llm.ToolResult, bool) }); ok {
+		typed.AddResult(result, running)
+		return
+	}
+	b.AddToolResult(result.CallID, result.Output, running)
+}

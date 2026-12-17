@@ -13,7 +13,7 @@ import (
 // Encode the selected variant directly. The generated union setters
 // marshal to a temporary document and then decode it back into a raw
 // value at every nesting level. A tool result has three such levels.
-func requestInputItem(source llm.Item, kinds callKinds) (jsontext.Value, error) {
+func requestInputItem(source llm.Item, kind llm.ToolType) (jsontext.Value, error) {
 	switch source.Type {
 	case llm.ItemConfigurationUpdate:
 		return configurationUpdateItem(source)
@@ -34,10 +34,10 @@ func requestInputItem(source llm.Item, kinds callKinds) (jsontext.Value, error) 
 		if !ok {
 			return nil, fmt.Errorf("tool_result item data must be llm.ToolResult, got %T", source.Data)
 		}
-		if kinds[result.CallID] == llm.ToolSearch {
+		if kind == llm.ToolSearch {
 			return encodeSearchOutput(result)
 		}
-		return encodeOutput(result, kinds[result.CallID] == llm.ToolCustom)
+		return encodeOutput(result, kind == llm.ToolCustom)
 	case llm.ItemReasoning:
 		reasoning, ok := source.Data.(llm.Reasoning)
 		if !ok {

@@ -69,6 +69,9 @@ type ToolResultOutput struct {
 type ToolResult struct {
 	CallID string
 	Output []ToolResultOutput
+	// CallType distinguishes overlapping calls with the same ID. Older
+	// inputs omit it and pair results in input order.
+	CallType ToolType `json:",omitzero"`
 }
 
 // Raw is the provider's verbatim reasoning item. A provider may attach state to
@@ -186,34 +189,76 @@ func (request Request) WithoutConfigurationUpdates() Request {
 	return request
 }
 
+// CallTypes resolves result types in input order. The zero value tracks
+// only nonstandard calls. A coordinator that knows the originating turn
+// supplies CallType directly, even when a result finishes out of order.
+type CallTypes map[string]ToolType
+
+func (c ToolCall) Type() ToolType {
+	switch {
+	case c.Search:
+		return ToolSearch
+	case c.Custom:
+		return ToolCustom
+	default:
+		return ToolFunction
+	}
+}
+
+// Observe returns the type for a call or its result. A legacy search
+// consumes one reply, never all later results with that ID.
+func (k *CallTypes) Observe(item Item) ToolType {
+	switch x := item.Data.(type) {
+	case ToolCall:
+		kind := x.Type()
+		if kind == ToolFunction {
+			delete(*k, x.CallID)
+		} else {
+			if *k == nil {
+				*k = make(CallTypes)
+			}
+			(*k)[x.CallID] = kind
+		}
+		return kind
+	case ToolResult:
+		kind := x.CallType
+		if kind == "" {
+			kind = (*k)[x.CallID]
+		}
+		if kind == ToolSearch {
+			delete(*k, x.CallID)
+		}
+		return kind
+	}
+	return ""
+}
+
 // InputForTools leaves out discovery exchanges when a request offers
 // no search tool, as for a summary, advisor or an eager model. The real
 // function calls and results remain. The original slice is never changed.
 func InputForTools(items []Item, tools []Tool) []Item {
+	if slices.ContainsFunc(tools, func(t Tool) bool { return t.Type == ToolSearch }) {
+		return items
+	}
 	start := slices.IndexFunc(items, func(item Item) bool {
-		call, ok := item.Data.(ToolCall)
-		return ok && call.Search
+		switch x := item.Data.(type) {
+		case ToolCall:
+			return x.Search
+		case ToolResult:
+			return x.CallType == ToolSearch
+		}
+		return false
 	})
-	if start < 0 || slices.ContainsFunc(tools, func(t Tool) bool { return t.Type == ToolSearch }) {
+	if start < 0 {
 		return items
 	}
 	out := make([]Item, 0, len(items))
 	out = append(out, items[:start]...)
-	search := map[string]bool{}
+	var kinds CallTypes
 	for _, item := range items[start:] {
-		switch data := item.Data.(type) {
-		case ToolCall:
-			if data.Search {
-				search[data.CallID] = true
-				continue
-			}
-			delete(search, data.CallID) // a later turn can reuse an ID
-		case ToolResult:
-			if search[data.CallID] {
-				continue
-			}
+		if kinds.Observe(item) != ToolSearch {
+			out = append(out, item)
 		}
-		out = append(out, item)
 	}
 	return out
 }
