@@ -77,6 +77,7 @@ func TestItemJSONRejectsInvalidTagAndData(t *testing.T) {
 	}
 
 	for _, encoded := range []string{
+		`null`,
 		`{`,
 		`{"Type":[],"Data":{}}`,
 		`{"ProviderID":[],"Type":"message","Data":{"Role":"user"}}`,

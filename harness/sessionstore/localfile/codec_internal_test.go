@@ -661,6 +661,7 @@ func decodeCases(tb testing.TB) map[string][]byte {
 		"duplicate type":         join(header, []byte(`{"type":"item","type":"item","data":{}}`+"\n")),
 		"unknown type":           join(header, []byte(`{"type":"unknown","data":5}`+"\n")),
 		"malformed session data": []byte(`{"type":"session","data":[]}` + "\n"),
+		"null item":              join(header, []byte(`{"type":"item","data":{"Item":null}}`+"\n")),
 		"null item data":         join(header, []byte(`{"type":"item","data":{"Item":{"Kind":"turn","Data":null}}}`+"\n")),
 		"session not first":      join(header, header),
 		"operation first":        ready,

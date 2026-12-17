@@ -29,6 +29,11 @@ func (p *Payload[K]) UnmarshalJSONFrom(in *jsontext.Decoder) error {
 }
 
 func (p *Payload[K]) Value() (any, error) {
+	// A JSON null zeroes the enclosing item, including the tag pointer
+	// that the caller set before decoding.
+	if p.Tag == nil {
+		return nil, fmt.Errorf("item must not be null")
+	}
 	if p.deferred != nil {
 		return p.Decode(*p.Tag, jsontext.NewDecoder(bytes.NewReader(p.deferred)))
 	}
