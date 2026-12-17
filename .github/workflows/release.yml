@@ -47,8 +47,12 @@ jobs:
               mkdir -p "dist/$archive"
               GOOS="$target_os" GOARCH="$target_arch" go build -mod=readonly -trimpath \
                 -o "dist/$archive/uah-core-runner" ./cmd/uah-core-runner
+              GOOS="$target_os" GOARCH="$target_arch" go build -mod=readonly -trimpath \
+                -ldflags "-X main.version=$RELEASE_TAG" -o "dist/$archive/uagent" ./cmd/uagent
               cp LICENSE "dist/$archive/"
-              tar -czf "dist/$archive.tar.gz" -C "dist/$archive" uah-core-runner LICENSE
+              cp run/LICENSE "dist/$archive/LICENSE-uagent"
+              cp run/NOTICE "dist/$archive/NOTICE-uagent"
+              tar -czf "dist/$archive.tar.gz" -C "dist/$archive" uah-core-runner uagent LICENSE LICENSE-uagent NOTICE-uagent
             done
           done
           (cd dist && sha256sum ./*.tar.gz > SHA256SUMS)

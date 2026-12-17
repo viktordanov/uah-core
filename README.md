@@ -96,8 +96,15 @@ The repository has:
 - [harness/](harness/): the library.
 - [cmd/uah-core-runner](cmd/uah-core-runner/): a headless runner that executes
   one request and writes the session as JSONL.
+- [run/](run/): the uagent supervisor, event types, locks, run records and
+  [stream format](run/stream/). Import `github.com/viktordanov/uah-core/run/harness`
+  to provide your own backend.
+- [cmd/uagent](cmd/uagent/): run a task with the supervisor. Install both
+  commands with `go install ./cmd/...` from this checkout.
 
 ## Origins
+
+The supervisor under [run/](run/) comes from uagent and retains its [Apache 2.0 license](run/LICENSE) and [notice](run/NOTICE).
 
 uah-core started from
 [unreal-agent](https://github.com/unreallabsai/unreal-agent) v0.2.0 (MIT,
