@@ -753,6 +753,7 @@ func TestStoreResumesUnsettledOperationsAndSavesLatestState(t *testing.T) {
 	updated := operations[1]
 	updated.Status = operation.StatusCompleted
 	updated.State = jsontext.Value(`{ "n": 20 }`)
+	updated.Idempotency = jsontext.Value(`{"attempt":2}`)
 	if err := store.SaveOperation(t.Context(), "session-1", updated); err != nil {
 		t.Fatalf("save operation: %v", err)
 	}
@@ -760,11 +761,12 @@ func TestStoreResumesUnsettledOperationsAndSavesLatestState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resume after save: %v", err)
 	}
-	if resume.Operations[1].Status != operation.StatusCompleted || string(resume.Operations[1].State) != `{"n":20}` {
-		t.Fatalf("saved terminal state = %#v, want %#v", resume.Operations[1], updated)
-	}
 	if len(resume.Operations) != len(wantIDs) {
 		t.Fatalf("resumed operations after save = %#v", resume.Operations)
+	}
+	if resume.Operations[1].Status != operation.StatusCompleted || string(resume.Operations[1].State) != `{"n":20}` ||
+		!bytes.Equal(resume.Operations[1].Idempotency, updated.Idempotency) {
+		t.Fatalf("saved terminal state = %#v, want %#v", resume.Operations[1], updated)
 	}
 	for index, wantID := range wantIDs {
 		if resume.Operations[index].ID != wantID {
@@ -798,6 +800,24 @@ func TestStoreResumesUnsettledOperationsAndSavesLatestState(t *testing.T) {
 	}
 	if len(resume.Operations) != 0 {
 		t.Fatalf("settled session retained operations: %#v", resume.Operations)
+	}
+	// Reading the final history page releases the snapshots. A later
+	// append still has to check the original operation's type and version.
+	page, err := store.Items(t.Context(), "session-1", sessionstore.BeforeFirst, 100)
+	if err != nil || page.More || len(page.Items) == 0 {
+		t.Fatalf("read completed history: count=%d, more=%v, err=%v", len(page.Items), page.More, err)
+	}
+	final := page.Items[len(page.Items)-1].Data.(sessionstore.ToolCallStatus)
+	if len(final.Operations) != len(operations) {
+		t.Fatalf("final operation count = %d, want %d", len(final.Operations), len(operations))
+	}
+	if saved := final.Operations[1]; string(saved.State) != `{"n":20}` || !bytes.Equal(saved.Idempotency, updated.Idempotency) {
+		t.Fatalf("completed operation lost its payload: %+v", saved)
+	}
+	changed := updated
+	changed.Version++
+	if err := store.SaveOperation(t.Context(), "session-1", changed); err == nil {
+		t.Fatal("accepted a different version for a completed operation")
 	}
 }
 

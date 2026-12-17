@@ -766,6 +766,6 @@ func cloneStoredState(state storedState) storedState {
 	state.ownedTurns = maps.Clone(state.ownedTurns)
 	state.respondedTurns = maps.Clone(state.respondedTurns)
 	state.toolCallStatuses = maps.Clone(state.toolCallStatuses)
-	state.operationPositions = maps.Clone(state.operationPositions)
+	state.operationSlots = maps.Clone(state.operationSlots)
 	return state
 }

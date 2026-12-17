@@ -18,20 +18,36 @@ type toolCallStatusKey struct {
 }
 
 type sessionHead struct {
-	Snapshot           sessionstore.Snapshot
-	Operations         []operation.Operation
-	itemSequence       sessionstore.Sequence
-	latestTurnID       session.TurnID
-	turns              map[session.TurnID]struct{}
-	ownedTurns         map[session.TurnID]struct{}
-	respondedTurns     map[session.TurnID]struct{}
-	toolCallStatuses   map[toolCallStatusKey]struct{}
-	operationPositions map[operation.ID]int
+	Snapshot         sessionstore.Snapshot
+	itemSequence     sessionstore.Sequence
+	latestTurnID     session.TurnID
+	turns            map[session.TurnID]struct{}
+	ownedTurns       map[session.TurnID]struct{}
+	respondedTurns   map[session.TurnID]struct{}
+	toolCallStatuses map[toolCallStatusKey]struct{}
+	operationSlots   map[operation.ID]operationSlot
+}
+
+// The append cache only needs the type and version to validate updates.
+// The index locates the full payload during replay, in storedState.Operations.
+type operationSlot struct {
+	index   int
+	kind    operation.Type
+	version operation.Version
+}
+
+func (head *sessionHead) registerOperation(op operation.Operation) {
+	head.operationSlots[op.ID] = operationSlot{
+		index:   len(head.operationSlots),
+		kind:    op.Type,
+		version: op.Version,
+	}
 }
 
 type storedState struct {
 	sessionHead
-	Items []sessionstore.Item
+	Items      []sessionstore.Item
+	Operations []operation.Operation
 }
 
 func newStoredState(id session.ID, createdAt time.Time) storedState {
@@ -45,11 +61,11 @@ func newSessionHead(id session.ID, createdAt time.Time) sessionHead {
 		Snapshot: sessionstore.Snapshot{
 			Session: session.Session{ID: id, CreatedAt: createdAt},
 		},
-		turns:              make(map[session.TurnID]struct{}),
-		ownedTurns:         make(map[session.TurnID]struct{}),
-		respondedTurns:     make(map[session.TurnID]struct{}),
-		toolCallStatuses:   make(map[toolCallStatusKey]struct{}),
-		operationPositions: make(map[operation.ID]int),
+		turns:            make(map[session.TurnID]struct{}),
+		ownedTurns:       make(map[session.TurnID]struct{}),
+		respondedTurns:   make(map[session.TurnID]struct{}),
+		toolCallStatuses: make(map[toolCallStatusKey]struct{}),
+		operationSlots:   make(map[operation.ID]operationSlot),
 	}
 }
 
@@ -151,7 +167,7 @@ func (head *sessionHead) appendToolCallStatus(
 			)
 		}
 		seen[value.ID] = struct{}{}
-		if _, exists := head.operationPositions[value.ID]; exists {
+		if _, exists := head.operationSlots[value.ID]; exists {
 			return sessionstore.Item{}, fmt.Errorf(
 				"initialize operation %q: %w",
 				value.ID,
@@ -170,8 +186,7 @@ func (head *sessionHead) appendToolCallStatus(
 
 	head.toolCallStatuses[key] = struct{}{}
 	for _, value := range operations {
-		head.operationPositions[value.ID] = len(head.Operations)
-		head.Operations = append(head.Operations, value)
+		head.registerOperation(value)
 	}
 	return head.appendItem(sessionstore.ItemToolCallStatus, status, recordedAt), nil
 }
@@ -214,6 +229,11 @@ func (state *storedState) appendToolCallStatus(
 	item, err := state.sessionHead.appendToolCallStatus(status, operations, recordedAt)
 	if err != nil {
 		return err
+	}
+	// Only a call's first status creates slots. Later snapshots belong
+	// to the history and must not overwrite an intervening operation update.
+	if len(state.operationSlots) > len(state.Operations) {
+		state.Operations = append(state.Operations, operations...)
 	}
 	status.Operations = operations
 	item.Data = status
@@ -262,27 +282,33 @@ func validateStatusOperationReferences(
 	return nil
 }
 
-// saveOperation receives either a fully validated SaveOperation argument or
-// a record from the strict JSON decoder. Both already checked the embedded
-// JSON. Recheck the state transition without scanning all output bytes again.
-func (head *sessionHead) saveOperation(value operation.Operation) error {
+// Both the strict log decoder and SaveOperation check the embedded JSON.
+// Only check the transition here, without rescanning the output.
+func (head *sessionHead) checkUpdate(value operation.Operation) (int, error) {
 	if err := validateOperationHeader(value); err != nil {
-		return err
+		return 0, err
 	}
-	index, exists := head.operationPositions[value.ID]
+	slot, exists := head.operationSlots[value.ID]
 	if !exists {
-		return fmt.Errorf(
+		return 0, fmt.Errorf(
 			"save operation %q in session %q: %w",
 			value.ID,
 			head.Snapshot.Session.ID,
 			fs.ErrNotExist,
 		)
 	}
-	existing := head.Operations[index]
-	if existing.Type != value.Type || existing.Version != value.Version {
-		return fmt.Errorf("save operation %q: type and version cannot change", value.ID)
+	if slot.kind != value.Type || slot.version != value.Version {
+		return 0, fmt.Errorf("save operation %q: type and version cannot change", value.ID)
 	}
-	head.Operations[index] = value
+	return slot.index, nil
+}
+
+func (state *storedState) saveOperation(value operation.Operation) error {
+	index, err := state.checkUpdate(value)
+	if err != nil {
+		return err
+	}
+	state.Operations[index] = value
 	return nil
 }
 
@@ -422,12 +448,12 @@ func (state *storedState) inheritItem(item sessionstore.Item) {
 	state.Items = append(state.Items, item)
 }
 
-func (head *sessionHead) resetOwnedState() {
-	head.ownedTurns = make(map[session.TurnID]struct{})
-	head.respondedTurns = make(map[session.TurnID]struct{})
-	head.toolCallStatuses = make(map[toolCallStatusKey]struct{})
-	head.Operations = nil
-	head.operationPositions = make(map[operation.ID]int)
+func (state *storedState) resetOwnedState() {
+	state.ownedTurns = make(map[session.TurnID]struct{})
+	state.respondedTurns = make(map[session.TurnID]struct{})
+	state.toolCallStatuses = make(map[toolCallStatusKey]struct{})
+	state.Operations = nil
+	state.operationSlots = make(map[operation.ID]operationSlot)
 }
 
 func validateOperationHeader(value operation.Operation) error {

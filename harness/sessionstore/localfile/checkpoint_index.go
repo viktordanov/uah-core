@@ -135,18 +135,18 @@ func (r checkpointRecord) restoreTurns(state *storedState) error {
 
 func (r checkpointRecord) restoreOperations(state *storedState) (map[operation.ID]struct{}, error) {
 	state.Operations = slices.Clone(r.Index.Operations)
-	for i, op := range state.Operations {
+	for _, op := range state.Operations {
 		if err := validateOperation(op); err != nil {
 			return nil, fmt.Errorf("invalid checkpoint operation: %w", err)
 		}
-		if _, ok := state.operationPositions[op.ID]; ok {
+		if _, ok := state.operationSlots[op.ID]; ok {
 			return nil, errors.New("duplicate checkpoint operation")
 		}
-		state.operationPositions[op.ID] = i
+		state.registerOperation(op)
 	}
 	pending := make(map[operation.ID]struct{}, len(r.Index.Pending))
 	for _, id := range r.Index.Pending {
-		if _, ok := state.operationPositions[id]; !ok {
+		if _, ok := state.operationSlots[id]; !ok {
 			return nil, errors.New("outstanding operation missing from checkpoint")
 		}
 		if _, ok := pending[id]; ok {

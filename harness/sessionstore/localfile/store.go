@@ -246,7 +246,7 @@ func (store *Store) SaveOperation(
 	if err != nil {
 		return err
 	}
-	if err := head.saveOperation(value); err != nil {
+	if _, err := head.checkUpdate(value); err != nil {
 		return err
 	}
 	return store.append(
