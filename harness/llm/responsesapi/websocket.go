@@ -735,7 +735,7 @@ func (r *wsRequest) materialize() error {
 	if r.pending == nil {
 		return nil
 	}
-	full, err := r.pending.full()
+	full, err := r.pending.full(r.input)
 	if err != nil {
 		return err
 	}

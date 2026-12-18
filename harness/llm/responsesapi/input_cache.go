@@ -39,17 +39,33 @@ func (cache *InputCache) Clear() {
 	cache.mu.Unlock()
 }
 
-func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
-	return cache.encodeKeys(items, nil)
+// Take one snapshot before checking an idle hint. A miss can take time
+// to detect, and must not adopt a newer epoch if Clear ran in between.
+type inputSnapshot struct {
+	items   []inputKey
+	encoded requestInputItems
+	epoch   uint64
+	hints   *atomic.Pointer[idleHint]
 }
 
-func (cache *InputCache) encodeKeys(items []llm.Item, k *requestKeys) (requestInputItems, error) {
+func (cache *InputCache) snapshot() inputSnapshot {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.hints == nil {
+		cache.hints = new(atomic.Pointer[idleHint])
+	}
+	return inputSnapshot{cache.items, cache.encoded, cache.epoch, cache.hints}
+}
+
+func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
 	if cache == nil {
 		return requestInput(items)
 	}
-	cache.mu.Lock()
-	previous, values, epoch := cache.items, cache.encoded, cache.epoch
-	cache.mu.Unlock()
+	return cache.encodeKeys(items, nil, cache.snapshot())
+}
+
+func (cache *InputCache) encodeKeys(items []llm.Item, k *requestKeys, start inputSnapshot) (requestInputItems, error) {
+	previous, values := start.items, start.encoded
 	var kinds llm.CallTypes
 	encoded := make(requestInputItems, len(items))
 	keys := make([]inputKey, min(len(items), maxInputItems))
@@ -92,7 +108,7 @@ func (cache *InputCache) encodeKeys(items []llm.Item, k *requestKeys) (requestIn
 	if len(keys) < len(encoded) {
 		retained = slices.Clone(encoded[:len(keys)])
 	}
-	cache.store(epoch, keys, retained)
+	cache.store(start.epoch, keys, retained)
 	return encoded, nil
 }
 

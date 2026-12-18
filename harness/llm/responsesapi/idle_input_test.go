@@ -130,6 +130,21 @@ func TestIdleRequestBodies(t *testing.T) {
 	if err != nil || len(cache.items) != len(req.Input) || len(cache.encoded) != len(req.Input) || !bytes.Equal(cache.encoded[2], canonical) {
 		t.Fatal("expected sparse cache to hold canonical reasoning bytes")
 	}
+	ws, err := body.webSocketRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.materialize(); err != nil {
+		t.Fatal(err)
+	}
+	if len(ws.input[2]) == 0 || &ws.input[2][0] != &cache.encoded[2][0] {
+		t.Fatal("full replay copied frozen reasoning")
+	}
+	for i := body.pending.hint.wire.count; i < len(ws.input); i++ {
+		if len(ws.input[i]) == 0 || &ws.input[i][0] != &body.input[i][0] {
+			t.Fatalf("full replay repeated suffix encoding at %d", i)
+		}
+	}
 	cache.Clear()
 	if cache.items != nil || cache.encoded != nil {
 		t.Fatal("idle cache still owns sparse reasoning")
@@ -251,5 +266,29 @@ func TestIdleContinuationRewarmsCache(t *testing.T) {
 		if len(frame.Input) != 1 || frame.Previous == "" {
 			t.Fatal("active append lost its continuation")
 		}
+	}
+}
+
+func TestClearDuringIdleMismatch(t *testing.T) {
+	c := newWSClient(t, newWSServer(t))
+	req := idleCall(t, c, idleRequest())
+	cache := c.Adapter.(*adapter).inputs
+	start := cache.snapshot()
+	hint := start.hints.Swap(nil)
+	if hint == nil {
+		t.Fatal("expected an idle hint")
+	}
+	req.Input[0] = userItem("correction")
+	// Interleave a clear between the start of preparation and the fallback.
+	cache.Clear()
+	var keys requestKeys
+	if in, err := resumeInput(req.Input, hint, &keys); err != nil || in != nil {
+		t.Fatalf("expected a changed prefix, err=%v", err)
+	}
+	if _, err := cache.encodeKeys(req.Input, &keys, start); err != nil {
+		t.Fatal(err)
+	}
+	if cache.encoded != nil || cache.items != nil {
+		t.Fatal("fallback restored a request cleared during preparation")
 	}
 }

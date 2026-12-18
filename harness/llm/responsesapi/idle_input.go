@@ -86,41 +86,52 @@ func (cache *InputCache) freezeInput(items []llm.Item, input requestInputItems, 
 	return frozen, nil
 }
 
-func (p *pendingInput) full() (requestInputItems, error) {
-	return requestInput(p.items)
+// Each reader fills its own prefix slots. The suffix and frozen reasoning
+// already contain validated wire bytes shared with the original request.
+func (p *pendingInput) full(partial requestInputItems) (requestInputItems, error) {
+	full := slices.Clone(partial)
+	var kinds llm.CallTypes
+	for i, item := range p.items[:p.hint.wire.count] {
+		kind := kinds.Observe(p.items, i)
+		if data, ok := item.Data.(llm.Reasoning); ok {
+			full[i] = data.Raw
+			continue
+		}
+		input, err := requestInputItem(item, kind)
+		if err != nil {
+			return nil, fmt.Errorf("input item %d: %w", i, err)
+		}
+		full[i] = input
+	}
+	return full, nil
 }
 
 // Verify the resolved tool type as well as each item. A newly appended tool
 // search reply can disambiguate a legacy result earlier in the history.
 func (cache *InputCache) prepare(items []llm.Item) (requestInputItems, requestKeys, *pendingInput, error) {
-	cache.mu.Lock()
-	if cache.hints == nil {
-		cache.hints = new(atomic.Pointer[idleHint])
-	}
-	slot, epoch := cache.hints, cache.epoch
-	cache.mu.Unlock()
+	start := cache.snapshot()
 	var keys requestKeys
 	// Consume once. Only the next explicit idle release can rearm it.
 	// A move to HTTP or an unrelated session restores ordinary caching.
-	if hint := slot.Swap(nil); hint != nil && len(items) >= hint.wire.count && len(items) <= maxInputItems {
+	if hint := start.hints.Swap(nil); hint != nil && len(items) >= hint.wire.count && len(items) <= maxInputItems {
 		in, err := resumeInput(items, hint, &keys)
 		if err != nil {
 			return nil, keys, nil, err
 		}
 		if in != nil {
-			keys.slot = slot
-			frozen, err := cache.freezeInput(items, in, keys.keys, epoch)
+			keys.slot = start.hints
+			frozen, err := cache.freezeInput(items, in, keys.keys, start.epoch)
 			if err != nil {
 				return nil, keys, nil, err
 			}
 			return in, keys, &pendingInput{hint, frozen}, nil
 		}
 	}
-	in, err := cache.encodeKeys(items, &keys)
+	in, err := cache.encodeKeys(items, &keys, start)
 	// Small requests use the regular encoder. Require keys for every item,
 	// including the last one if the cache reached its retention budget.
 	if len(keys.keys) == len(items) && keys.bytes >= 1<<20 {
-		keys.slot = slot
+		keys.slot = start.hints
 	} else {
 		keys = requestKeys{}
 	}

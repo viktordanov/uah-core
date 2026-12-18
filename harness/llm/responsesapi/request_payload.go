@@ -91,7 +91,7 @@ func (r *payloadReader) Close() error { return nil }
 
 func (r *payloadReader) Read(dst []byte) (int, error) {
 	if r.body.pending != nil {
-		full, err := r.body.pending.full()
+		full, err := r.body.pending.full(r.body.input)
 		if err != nil {
 			return 0, err
 		}
