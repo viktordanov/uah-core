@@ -7,6 +7,7 @@ import (
 	"hash"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/viktordanov/uah-core/harness/llm"
 )
@@ -20,6 +21,7 @@ type InputCache struct {
 	items   []inputKey
 	encoded requestInputItems
 	epoch   uint64
+	hints   *atomic.Pointer[idleHint]
 }
 
 const (
@@ -28,7 +30,8 @@ const (
 )
 
 // Clear releases all retained input. An encode that started before Clear
-// cannot put a previous request back into the cache.
+// cannot put a previous request back into the cache. A WebSocket can still
+// provide the next request with a digest of its continuation.
 func (cache *InputCache) Clear() {
 	cache.mu.Lock()
 	cache.items, cache.encoded = nil, nil
@@ -37,6 +40,10 @@ func (cache *InputCache) Clear() {
 }
 
 func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
+	return cache.encodeKeys(items, nil)
+}
+
+func (cache *InputCache) encodeKeys(items []llm.Item, k *requestKeys) (requestInputItems, error) {
 	if cache == nil {
 		return requestInput(items)
 	}
@@ -71,6 +78,12 @@ func (cache *InputCache) encode(items []llm.Item) (requestInputItems, error) {
 				// For new items, hash only what fits in the cache.
 				writer.key(&keys[i], item, kind)
 			}
+		}
+	}
+	if k != nil {
+		k.keys = keys
+		for _, it := range encoded {
+			k.bytes += int64(len(it))
 		}
 	}
 	// Both the payload and the cache read an immutable snapshot. Copy the
