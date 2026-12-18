@@ -100,7 +100,7 @@ func (store *Store) Create(ctx context.Context, id session.ID) (sessionstore.Sna
 }
 
 func (store *Store) Inspect(ctx context.Context, id session.ID) (sessionstore.Snapshot, error) {
-	state, _, err := store.readState(ctx, id)
+	state, _, err := store.readState(ctx, id, historyOnly)
 	if err != nil {
 		return sessionstore.Snapshot{}, err
 	}
@@ -125,7 +125,7 @@ func (store *Store) Items(
 	}
 	history, resumed := store.resumedItems(id)
 	if !resumed {
-		state, _, err := store.readState(ctx, id)
+		state, _, err := store.readState(ctx, id, historyOnly)
 		if err != nil {
 			return sessionstore.Page{}, err
 		}
@@ -265,7 +265,7 @@ func (store *Store) Resume(ctx context.Context, id session.ID) (sessionstore.Res
 	store.evictResumedState(id)
 	// Stat before reading, so that a write in between shows as a change.
 	file, statErr := os.Lstat(store.sessionPath(id))
-	state, committedSize, err := store.readState(ctx, id)
+	state, committedSize, err := store.readState(ctx, id, restoreOperations)
 	if err != nil {
 		return sessionstore.ResumeState{}, err
 	}
@@ -295,7 +295,7 @@ func (store *Store) Fork(
 	if id == parentID {
 		return sessionstore.Snapshot{}, fmt.Errorf("fork session %q onto itself", id)
 	}
-	parent, _, err := store.readState(ctx, parentID)
+	parent, _, err := store.readState(ctx, parentID, historyOnly)
 	if err != nil {
 		return sessionstore.Snapshot{}, fmt.Errorf("fork parent %q: %w", parentID, err)
 	}
@@ -321,6 +321,7 @@ func (store *Store) notifyObservers(id session.ID, item sessionstore.Item) {
 func (store *Store) readState(
 	ctx context.Context,
 	id session.ID,
+	mode replayMode,
 ) (storedState, int64, error) {
 	if err := validateSessionID(id); err != nil {
 		return storedState{}, 0, err
@@ -333,7 +334,7 @@ func (store *Store) readState(
 		return storedState{}, 0, fmt.Errorf("read session %q: %w", id, err)
 	}
 	defer closeReader(file)
-	state, committedSize, err := decodeRecords(file, storedState{}, nil)
+	state, committedSize, err := decodeRecords(file, storedState{}, nil, mode)
 	if err != nil {
 		return storedState{}, 0, fmt.Errorf("read session %q: %w", id, err)
 	}
@@ -420,7 +421,7 @@ func (store *Store) loadWriteState(
 	if head, committedSize, ok := store.takeResumedHead(id); ok {
 		return head, committedSize, nil
 	}
-	state, committedSize, err := store.readState(ctx, id)
+	state, committedSize, err := store.readState(ctx, id, historyOnly)
 	if err != nil {
 		return sessionHead{}, 0, err
 	}

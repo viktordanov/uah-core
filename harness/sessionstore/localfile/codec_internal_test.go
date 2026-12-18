@@ -187,6 +187,7 @@ func TestDecodeLogFoldsOperationUpdates(t *testing.T) {
 	updated := initial
 	updated.Status = operation.StatusAwaiting
 	updated.State = jsontext.Value(`{"step":2}`)
+	updated.Idempotency = jsontext.Value(`{"retry":1}`)
 	encoded = append(encoded, mustRecord(t, recordOperation, operationRecord{Operation: updated})...)
 
 	state, committedSize, err := decodeLog(encoded)
@@ -197,11 +198,20 @@ func TestDecodeLogFoldsOperationUpdates(t *testing.T) {
 		t.Fatalf("committed size = %d, want %d", committedSize, len(encoded))
 	}
 	if len(state.Operations) != 1 || state.Operations[0].Status != operation.StatusAwaiting ||
-		string(state.Operations[0].State) != `{"step":2}` {
+		string(state.Operations[0].State) != `{"step":2}` || string(state.Operations[0].Idempotency) != `{"retry":1}` {
 		t.Fatalf("operations = %#v", state.Operations)
 	}
+	history, _, err := decodeRecords(bytes.NewReader(encoded), storedState{}, nil, historyOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history.Operations) != 1 || history.Operations[0].State != nil || history.Operations[0].Idempotency != nil {
+		t.Fatal("history retained recovery payloads")
+	}
+	assertDecodesByType(t, encoded)
 	for _, bad := range []string{`{"step":2,"step":3}`, `{"step":?}`} {
 		corrupt := bytes.Replace(encoded, updated.State, []byte(bad), 1)
+		assertDecodesByType(t, corrupt)
 		if _, _, err := decodeLog(corrupt); err == nil {
 			t.Fatalf("accepted malformed operation state %s", bad)
 		}
@@ -614,6 +624,15 @@ func assertDecodesByType(t *testing.T, encoded []byte) {
 	}
 	if size != wantSize || !reflect.DeepEqual(state, wantState) {
 		t.Fatalf("decoded %d bytes to %#v\nwant %d bytes, %#v", size, state, wantSize, wantState)
+	}
+
+	// History-only reads may drop recovery data, never snapshots or validation.
+	history, n, err := decodeRecords(bytes.NewReader(encoded), storedState{}, nil, historyOnly)
+	if fmt.Sprint(err) != fmt.Sprint(wantErr) || n != wantSize {
+		t.Fatalf("history decoded %d bytes, %v, want %d bytes, %v", n, err, wantSize, wantErr)
+	}
+	if !reflect.DeepEqual(history.Items, wantState.Items) || !reflect.DeepEqual(history.sessionHead, wantState.sessionHead) {
+		t.Fatal("history or append state differs from full replay")
 	}
 }
 

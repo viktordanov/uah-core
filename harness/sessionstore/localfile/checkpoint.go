@@ -98,7 +98,7 @@ func (store *Store) SaveCheckpoint(ctx context.Context, id session.ID, cursor Cu
 	h := sha256.New()
 	prefix := io.TeeReader(io.LimitReader(file, cursor.Offset), h)
 	var offsets []int64
-	state, size, err := decodeRecords(prefix, storedState{}, &offsets)
+	state, size, err := decodeRecords(prefix, storedState{}, &offsets, restoreOperations)
 	if err != nil {
 		return err
 	}

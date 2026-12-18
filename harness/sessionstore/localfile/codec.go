@@ -60,6 +60,46 @@ type recordFields struct {
 	operationRecord
 }
 
+// historyLine shadows only the standalone Operation field. History readers
+// still validate updates, but need no copy of their recovery payloads.
+// The Operations snapshots on tool-call items remain part of the history.
+type historyLine struct {
+	Type recordType `json:"type"`
+	Data *struct {
+		recordFields
+		Update *struct {
+			operation.Operation
+			State, Idempotency skippedValue
+		} `json:"Operation"`
+	} `json:"data"`
+}
+
+type skippedValue struct{}
+
+func (*skippedValue) UnmarshalJSONFrom(in *jsontext.Decoder) error {
+	_, err := in.ReadValue()
+	return err
+}
+
+func (history *historyLine) decode(line []byte, out *recordLine) bool {
+	*history = historyLine{}
+	if json.Unmarshal(line, history) != nil || history.Data == nil {
+		return false
+	}
+	out.Type, out.Data = history.Type, &history.Data.recordFields
+	if history.Data.Update != nil {
+		out.Data.Operation = history.Data.Update.Operation
+	}
+	return true
+}
+
+type replayMode uint8
+
+const (
+	restoreOperations replayMode = iota
+	historyOnly
+)
+
 // recordData is a record's data: from its line's one-pass decode when that
 // succeeded, else decoded by the record type's own fields. Only the one-pass
 // decode fails on a field of another record type with a value wrong for it.
@@ -73,7 +113,7 @@ func recordData[T any](decoded bool, value T, data jsontext.Value) (T, error) {
 }
 
 func decodeLog(encoded []byte) (storedState, int64, error) {
-	return decodeRecords(bytes.NewReader(encoded), storedState{}, nil)
+	return decodeRecords(bytes.NewReader(encoded), storedState{}, nil, restoreOperations)
 }
 
 // committedLine yields only complete records. A final unterminated
@@ -92,7 +132,12 @@ func committedLine(data []byte, atEOF bool) (int, []byte, error) {
 // decodeRecords decodes a complete log or its tail after a validated
 // checkpoint. The same sequence and state-machine checks apply to both.
 // A fork changes ownership of the prefix and requires a complete replay.
-func decodeRecords(reader io.Reader, value storedState, offsets *[]int64) (storedState, int64, error) {
+func decodeRecords(
+	reader io.Reader,
+	value storedState,
+	offsets *[]int64,
+	mode replayMode,
+) (storedState, int64, error) {
 	tail := value.Snapshot.Session.ID != ""
 	scanner := bufio.NewScanner(reader)
 	scanner.Split(committedLine)
@@ -106,12 +151,18 @@ func decodeRecords(reader io.Reader, value storedState, offsets *[]int64) (store
 	// Unmarshal needs an address. Reuse the envelope, clearing it each
 	// time so earlier records keep their own data and missing fields stay zero.
 	var one recordLine
+	var history historyLine
 	for lineIndex := 0; scanner.Scan(); lineIndex++ {
 		line := scanner.Bytes()
 		start := offset
 		offset += int64(len(line)) + 1
 		one = recordLine{}
-		decoded := json.Unmarshal(line, &one) == nil && one.Data != nil
+		var decoded bool
+		if mode == historyOnly {
+			decoded = history.decode(line, &one)
+		} else {
+			decoded = json.Unmarshal(line, &one) == nil && one.Data != nil
+		}
 		var data jsontext.Value
 		if !decoded {
 			var record logRecord
