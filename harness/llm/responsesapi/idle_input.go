@@ -50,12 +50,29 @@ type pendingInput struct {
 	items []llm.Item
 }
 
-func freezeInput(items []llm.Item) []llm.Item {
+// Freeze mutable reasoning in its wire representation. A second request
+// can reuse these items while filling the rest of the ordinary cache.
+func (cache *InputCache) freezeInput(items []llm.Item, input requestInputItems, keys []inputKey, epoch uint64) ([]llm.Item, error) {
 	frozen := slices.Clone(items)
+	var sparse requestInputItems
+	budget := maxInputBytes
 	for i, item := range frozen {
 		switch data := item.Data.(type) {
 		case llm.Reasoning:
-			data.Raw = slices.Clone(data.Raw)
+			raw := input[i] // already encoded in the new suffix
+			if raw == nil {
+				var err error
+				raw, err = requestInputItem(item, "")
+				if err != nil {
+					return nil, fmt.Errorf("input item %d: %w", i, err)
+				}
+			}
+			if sparse == nil {
+				sparse = make(requestInputItems, len(items))
+			}
+			sparse[i] = raw
+			budget -= cap(raw)
+			data.Raw = raw
 			data.Summary = nil
 			frozen[i].Data = data
 		case llm.ToolResult:
@@ -63,7 +80,10 @@ func freezeInput(items []llm.Item) []llm.Item {
 			frozen[i].Data = data
 		}
 	}
-	return frozen
+	if sparse != nil && budget >= 0 {
+		cache.store(epoch, keys, sparse)
+	}
+	return frozen, nil
 }
 
 func (p *pendingInput) full() (requestInputItems, error) {
@@ -77,7 +97,7 @@ func (cache *InputCache) prepare(items []llm.Item) (requestInputItems, requestKe
 	if cache.hints == nil {
 		cache.hints = new(atomic.Pointer[idleHint])
 	}
-	slot := cache.hints
+	slot, epoch := cache.hints, cache.epoch
 	cache.mu.Unlock()
 	var keys requestKeys
 	// Consume once. Only the next explicit idle release can rearm it.
@@ -89,7 +109,11 @@ func (cache *InputCache) prepare(items []llm.Item) (requestInputItems, requestKe
 		}
 		if in != nil {
 			keys.slot = slot
-			return in, keys, &pendingInput{hint, freezeInput(items)}, nil
+			frozen, err := cache.freezeInput(items, in, keys.keys, epoch)
+			if err != nil {
+				return nil, keys, nil, err
+			}
+			return in, keys, &pendingInput{hint, frozen}, nil
 		}
 	}
 	in, err := cache.encodeKeys(items, &keys)
