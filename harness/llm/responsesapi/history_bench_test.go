@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -17,19 +18,20 @@ import (
 // BenchmarkRespondHistory covers the real adapter and transport, including
 // preparing the input. The local endpoint drains each request without parsing
 // its history. Cold clears the input cache, leaving the connection warm.
-// Idle also releases the socket input. Idle and append each add a follow-up.
+// Idle releases the socket input before every follow-up. Burst releases it
+// only once before the loop, then appends to the same active conversation.
 // Compare equal iteration counts (-benchtime=40x) so the appended
 // workloads grow by the same amount.
 func BenchmarkRespondHistory(b *testing.B) {
 	server := httptest.NewServer(http.HandlerFunc(acceptHistory))
 	defer server.Close()
 	for _, turns := range []int{100, 1000} {
-		for _, mode := range []string{"http", "websocket", "http-cold", "websocket-idle", "http-append", "websocket-append"} {
+		for _, mode := range []string{"http", "websocket", "http-cold", "websocket-idle", "websocket-burst", "http-append", "websocket-append"} {
 			b.Run(fmt.Sprintf("turns=%d/%s", turns, mode), func(b *testing.B) {
 				request := benchmarkRequest(turns)
 				client := &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 				var incremental atomic.Int64
-				socket := mode == "websocket" || mode == "websocket-append" || mode == "websocket-idle"
+				socket := strings.HasPrefix(mode, "websocket")
 				if socket {
 					ws := &WebSocketTransport{HTTP: client.Transport, Sent: func(_ *http.Request, send WebSocketSend) {
 						if send.Incremental {
@@ -49,6 +51,10 @@ func BenchmarkRespondHistory(b *testing.B) {
 				if _, err := adapter.Respond(b.Context(), request, llm.RequestOptions{}); err != nil {
 					b.Fatal(err)
 				}
+				if mode == "websocket-burst" {
+					cache.Clear()
+					client.Transport.(*WebSocketTransport).ReleaseIdleInput()
+				}
 				more := llm.Item{Type: llm.ItemMessage, Data: llm.Message{Role: llm.RoleUser, Text: "Continue"}}
 				b.ReportAllocs()
 				for b.Loop() {
@@ -59,7 +65,7 @@ func BenchmarkRespondHistory(b *testing.B) {
 						request.Input = append(request.Input, more)
 					case "http-cold":
 						cache.Clear()
-					case "http-append", "websocket-append":
+					case "http-append", "websocket-append", "websocket-burst":
 						request.Input = append(request.Input, more)
 					}
 					if _, err := adapter.Respond(b.Context(), request, llm.RequestOptions{}); err != nil {

@@ -30,14 +30,20 @@ Pick the package that owns the cost. Run the same command on the base and candid
 
 | Cost | Package | Benchmark filter |
 | --- | --- | --- |
-| Resume and append, publish history | `./harness/sessionstore/localfile` | `ResumeRunStart\|PublishHistory` |
+| Resume, read uncached history, publish history | `./harness/sessionstore/localfile` | `ResumeRunStart\|UncachedHistory\|PublishHistory` |
 | Request encoding, history and fallback | `./harness/llm/responsesapi` | `RequestBody\|Respond\|WebSocketFrame` |
 | Streaming events | `./harness/primitives` | `RemoteSSEFramer` |
 | Shell output | `./harness/operation` | `DecodeShellCapture` |
 | Supervisor scans, decoding and disk use | `./run/harness` | `CheckpointGroups\|LiveOperationGroups\|Decode\|ReadEvents\|DirSize` |
 
 ```sh
-go test -run '^$' -bench 'ResumeRunStart|PublishHistory' -benchmem -count=5 ./harness/sessionstore/localfile
+go test -run '^$' -bench 'ResumeRunStart|UncachedHistory|PublishHistory' -benchmem -count=5 ./harness/sessionstore/localfile
+```
+
+For a transport change, compare the same number of appends on both revisions. `websocket-idle` releases input before every follow-up. `websocket-burst` releases it once before a chain of active requests. `websocket-append` keeps the cache warm. Run the burst at both one and 64 iterations to catch work deferred to later calls.
+
+```sh
+go test ./harness/llm/responsesapi -run '^$' -bench '^BenchmarkRespondHistory$/^turns=1000$/^websocket-(idle|burst|append)$' -benchtime=64x -benchmem -count=3
 ```
 
 For a quick smoke test, replace `-count=5` with `-benchtime=1x`. For changes that affect many running agents, also [compare concurrent UAH processes](https://github.com/viktordanov/uah/blob/main/tools/perf/README.md#compare-concurrent-processes). A buffer that saves allocations can still increase idle memory.

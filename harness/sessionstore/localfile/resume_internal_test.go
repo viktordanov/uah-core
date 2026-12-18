@@ -78,6 +78,32 @@ func BenchmarkResumeRunStart(b *testing.B) {
 	}
 }
 
+// BenchmarkUncachedHistory reads the first page without a preceding Resume.
+// The log contains large operation updates. Only recovery needs their payloads.
+func BenchmarkUncachedHistory(b *testing.B) {
+	id := session.ID("session-1")
+	dir := b.TempDir()
+	data := longSession(b, id, 15)
+	if err := os.WriteFile(filepath.Join(dir, sessionFilename(id)), data, 0o600); err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	for b.Loop() {
+		store, err := New(dir)
+		if err != nil {
+			b.Fatal(err)
+		}
+		page, err := store.Items(b.Context(), id, sessionstore.BeforeFirst, 256)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(page.Items) != 256 || !page.More {
+			b.Fatal("expected a full page with more history")
+		}
+	}
+}
+
 // longSession is the file of a long coding session: runs of a user message
 // and 44 turns, all but the last a command whose output, 13 kB, is in its
 // operation's final state. At 90 runs it holds about 12,000 items in 80 MB.
