@@ -159,7 +159,7 @@ func persistCreatedFile(
 		)
 	}
 
-	// The creation is already durable; descriptor cleanup cannot undo the commit.
+	// The creation is already synced; descriptor cleanup cannot undo the commit.
 	_ = file.Close()
 	_ = parent.Close()
 	return IOCreateResult{Kind: request.Kind}, nil
@@ -177,7 +177,7 @@ func persistCreatedEntry(
 		)
 	}
 
-	// The creation is already durable; descriptor cleanup cannot undo the commit.
+	// The creation is already synced; descriptor cleanup cannot undo the commit.
 	_ = parent.Close()
 	return IOCreateResult{Kind: request.Kind}, nil
 }

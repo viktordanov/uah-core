@@ -20,3 +20,7 @@ func syncCreatedDirectory(parent *os.File) error {
 	}
 	return nil
 }
+
+func syncCapture(file *os.File) error {
+	return file.Sync()
+}

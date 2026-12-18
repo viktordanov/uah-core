@@ -8,6 +8,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// On Darwin, fsync hands data to the drive, which may still hold it in a
+// volatile cache; F_FULLFSYNC empties that cache and takes milliseconds.
+// These syncs use F_BARRIERFSYNC instead: the drive writes everything sent
+// before the barrier before anything sent after it. A creation or a capture
+// is therefore on disk whenever a later write is, such as the session record
+// that reports it. A power loss can drop the most recent writes, but never an
+// earlier one while keeping a later one. A crash of the process loses
+// nothing, as the kernel already holds the data.
+
 func syncCreatedFile(file *os.File, parent *os.File) error {
 	if err := fsync(file); err != nil {
 		return fmt.Errorf("sync file: %w", err)
@@ -16,24 +25,32 @@ func syncCreatedFile(file *os.File, parent *os.File) error {
 }
 
 func syncCreatedDirectory(parent *os.File) error {
-	if err := fsync(parent); err != nil {
+	if err := barrierSync(parent); err != nil {
 		return fmt.Errorf("sync parent directory: %w", err)
 	}
-	err := retryEINTR(func() error {
-		_, err := unix.FcntlInt(parent.Fd(), unix.F_FULLFSYNC, 0)
-		return err
-	})
-	return fullSyncResult(err)
+	return nil
 }
 
-func fullSyncResult(err error) error {
+func syncCapture(file *os.File) error {
+	return barrierSync(file)
+}
+
+// barrierSync syncs the file and orders it before every later write.
+func barrierSync(file *os.File) error {
+	err := retryEINTR(func() error {
+		_, err := unix.FcntlInt(file.Fd(), unix.F_BARRIERFSYNC, 0)
+		return err
+	})
+	return barrierResult(err, func() error { return fsync(file) })
+}
+
+// barrierResult falls back to a plain fsync on a file system without
+// barriers.
+func barrierResult(err error, fsync func() error) error {
 	if errors.Is(err, unix.ENOTSUP) {
-		return nil
+		return fsync()
 	}
-	if err != nil {
-		return fmt.Errorf("flush storage device: %w", err)
-	}
-	return nil
+	return err
 }
 
 func fsync(file *os.File) error {

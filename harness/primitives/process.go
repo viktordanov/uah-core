@@ -740,7 +740,7 @@ func syncProcessCapture(file *os.File, stream string) error {
 	if file == nil {
 		return nil
 	}
-	if err := file.Sync(); err != nil {
+	if err := syncCapture(file); err != nil {
 		return fmt.Errorf("sync process %s capture: %w", stream, err)
 	}
 	return nil
