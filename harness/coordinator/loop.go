@@ -352,7 +352,7 @@ func (current *coordinator) addToolProgress(key toolCallKey, waited time.Duratio
 			text += "\nOutput so far:\n" + output
 		}
 	}
-	current.addResult(call.toolCall, []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: text}}, false)
+	current.addResult(call.toolCall, []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: text}}, "", false)
 }
 
 // durationText is a duration in words, such as "5 minutes" or "90 seconds".
@@ -915,9 +915,9 @@ func (current *coordinator) toolCallOperationsAreTerminal(
 }
 
 // Only the coordinator has both the turn and the call ID.
-func (current *coordinator) addResult(call llm.ToolCall, output []llm.ToolResultOutput, running bool) {
+func (current *coordinator) addResult(call llm.ToolCall, output []llm.ToolResultOutput, origin string, running bool) {
 	contextbuilder.AddResult(current.dependencies.ContextBuilder, llm.ToolResult{
-		CallID: call.CallID, CallType: call.Type(), Output: output,
+		CallID: call.CallID, CallType: call.Type(), Output: output, Origin: origin,
 	}, running)
 }
 
@@ -934,7 +934,7 @@ func (current *coordinator) addToolResultToLocalState(
 	translator, exists := current.dependencies.Tools.Resolve(call.toolCall.Name)
 	if !exists {
 		if !toolCallRequiresTranslator(status) {
-			current.addResult(call.toolCall, []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: status.Status.Error}}, false)
+			current.addResult(call.toolCall, []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: status.Status.Error}}, "", false)
 			current.finishToolCall(status.TurnID, status.CallID)
 		}
 		return nil
@@ -956,7 +956,7 @@ func (current *coordinator) addToolResultToLocalState(
 		return fmt.Errorf("add tool call %q result to context: %w", status.CallID, err)
 	}
 	running := !current.toolCallOperationsAreTerminal(status.TurnID, status.CallID)
-	current.addResult(call.toolCall, result.Output, running)
+	current.addResult(call.toolCall, result.Output, result.Origin, running)
 	if !running {
 		current.finishToolCall(status.TurnID, status.CallID)
 	}

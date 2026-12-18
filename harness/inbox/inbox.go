@@ -28,6 +28,11 @@ type Input struct {
 	ID      ID
 	Kind    InputKind
 	Payload jsontext.Value `json:",omitzero"`
+	// Origin is the host's stamp on an external or developer message, such
+	// as who wrote it; the context builder gives it to the message
+	// (llm.Message.Origin). The store keeps it, and an input stored before
+	// it existed has none.
+	Origin string `json:",omitzero"`
 }
 
 func (input Input) Validate() error {

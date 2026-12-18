@@ -39,12 +39,14 @@ type Message struct {
 	Role  Role
 	Text  string
 	Phase string
-	// Origin names the harness component that wrote the message, such as
-	// OriginHeartbeat; it is empty for a message from an input or from the
-	// model. A consumer can tell text the harness wrote from text the user
+	// Origin says who wrote the message: a harness component, such as
+	// OriginHeartbeat, or what the host stamped on the input it came from
+	// (inbox.Input.Origin); empty for the model's text and an unstamped
+	// input. A consumer can tell text the harness wrote from text the user
 	// sent, whatever their words. It is never sent to a provider and is
 	// not part of a prompt-cache key. A log keeps it, and a log written
-	// before it existed decodes with it empty.
+	// before it existed decodes with it empty. A provider's response never
+	// sets it.
 	Origin string `json:",omitzero"`
 }
 
@@ -83,6 +85,11 @@ type ToolResult struct {
 	// CallType distinguishes overlapping calls with the same ID. Older
 	// inputs omit it and use the loaded schemas or input order.
 	CallType ToolType `json:",omitzero"`
+	// Origin is what the tool's result translator stamped on a finished
+	// result, as Message.Origin says who wrote a message; a running
+	// placeholder has none. It is never sent to a provider and is not part
+	// of a prompt-cache key.
+	Origin string `json:",omitzero"`
 }
 
 // Raw is the provider's verbatim reasoning item. A provider may attach state to

@@ -349,3 +349,39 @@ Be concise.`
 		t.Fatalf("system prompt = %q, want %q", got, want)
 	}
 }
+
+// TestBuilderCarriesOrigins: a stamped input's message, and a finished
+// result's translator stamp, keep their Origin; a running placeholder has
+// none, and an unstamped input's message has none.
+func TestBuilderCarriesOrigins(t *testing.T) {
+	current := NewBuilder()
+	for _, in := range []inbox.Input{
+		{ID: "a", Kind: inbox.InputExternal, Payload: []byte(`"stamped"`), Origin: "host-stamp"},
+		{ID: "b", Kind: inbox.InputExternal, Payload: []byte(`"plain"`)},
+	} {
+		if err := current.AddExternalInput(in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	AddResult(current, llm.ToolResult{CallID: "run", Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: "x"}}, Origin: "host-stamp"}, true)
+	AddResult(current, llm.ToolResult{CallID: "done", Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: "y"}}, Origin: "host-stamp"}, false)
+	result, err := current.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, item := range result.Request.Input {
+		switch v := item.Data.(type) {
+		case llm.Message:
+			got[v.Text] = v.Origin
+		case llm.ToolResult:
+			got[v.CallID] = v.Origin
+		}
+	}
+	want := map[string]string{"stamped": "host-stamp", "plain": "", "run": "", "done": "host-stamp"}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: Origin = %q, want %q", k, got[k], v)
+		}
+	}
+}

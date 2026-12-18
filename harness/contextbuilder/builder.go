@@ -63,7 +63,7 @@ func (current *builder) AddExternalInput(input inbox.Input) error {
 	}
 	current.stagedSuffix = append(current.stagedSuffix, llm.Item{
 		Type: llm.ItemMessage,
-		Data: llm.Message{Role: role, Text: text},
+		Data: llm.Message{Role: role, Text: text, Origin: input.Origin},
 	})
 	return nil
 }
@@ -140,7 +140,7 @@ func (current *builder) AddResult(result llm.ToolResult, running bool) {
 	}
 	runningOutput := []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: ToolCallRunningPayload}}
 	if running {
-		result.Output = runningOutput
+		result.Output, result.Origin = runningOutput, ""
 	}
 	current.stagedSuffix = slices.DeleteFunc(current.stagedSuffix, func(item llm.Item) bool {
 		if item.Type != llm.ItemToolResult {

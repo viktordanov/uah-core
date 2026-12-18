@@ -14,6 +14,10 @@ type UserInput struct {
 	ID   string
 	Text string
 	Role Role
+	// Origin is the host's stamp on the message, such as who wrote it,
+	// for the inbox input it becomes (inbox.Input.Origin). The supervisor's
+	// wire never sets it.
+	Origin string
 }
 
 // Role says whose an input message is.
