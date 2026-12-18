@@ -34,6 +34,11 @@ func idleCall(t *testing.T, c *wsClient, r llm.Request) llm.Request {
 	if last == nil || last.input != nil || last.digest == nil || last.keys.keys != nil || last.keys.slot != nil {
 		t.Fatal("idle socket did not release its input and keys")
 	}
+	canonical, err := requestInput(llm.InputForTools(r.Input, r.Tools))
+	check := wsRequest{input: canonical}
+	if err != nil || last.digest.count != len(canonical) || last.digest.sum != check.digestPrefix(len(canonical)) {
+		t.Fatalf("socket digest differs from the complete input, err=%v", err)
+	}
 	r.Input = append(slices.Clone(r.Input), res.Output...)
 	r.Input = append(r.Input, userItem("next"))
 	return r
@@ -42,7 +47,7 @@ func idleCall(t *testing.T, c *wsClient, r llm.Request) llm.Request {
 // All fallbacks must send exactly the canonical bytes even if an earlier
 // attempt already wrote a suffix on a connection the server has forgotten.
 func TestIdleContinuation(t *testing.T) {
-	for _, name := range []string{"append", "lost", "reset", "replacement", "tool", "reasoning", "schema", "output"} {
+	for _, name := range []string{"lost", "reset", "replacement", "tool", "reasoning", "schema", "output"} {
 		t.Run(name, func(t *testing.T) {
 			s := newWSServer(t)
 			c := newWSClient(t, s)
@@ -53,6 +58,15 @@ func TestIdleContinuation(t *testing.T) {
 			}
 			switch name {
 			case "lost":
+				// Extend the verified digest twice before the server loses the ID.
+				for range 2 {
+					req = idleCall(t, c, req)
+				}
+				for _, frame := range s.creates()[1:] {
+					if len(frame.Input) != 1 || frame.Previous == "" {
+						t.Fatal("append lost its continuation")
+					}
+				}
 				c.ws.mu.Lock()
 				c.ws.last.id = "expired"
 				c.ws.mu.Unlock()
@@ -73,19 +87,10 @@ func TestIdleContinuation(t *testing.T) {
 				data.Text = "corrected"
 				req.Input[i].Data = data
 			}
-			next := idleCall(t, c, req)
-			if name == "append" {
-				idleCall(t, c, next)
-				for _, frame := range s.creates()[1:] {
-					if len(frame.Input) != 1 || frame.Previous == "" {
-						t.Fatal("append lost its continuation")
-					}
-				}
-				return
-			}
+			idleCall(t, c, req)
 			if name == "lost" {
 				sends := c.reported()
-				if len(sends) != 3 || !sends[1].Incremental || sends[2].Reason != SendNotFound {
+				if len(sends) != 5 || !sends[3].Incremental || sends[4].Incremental || sends[4].Reason != SendNotFound {
 					t.Fatalf("sends=%+v", sends)
 				}
 			}
