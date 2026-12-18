@@ -12,10 +12,10 @@ import (
 // volatile cache; F_FULLFSYNC empties that cache and takes milliseconds.
 // These syncs use F_BARRIERFSYNC instead: the drive writes everything sent
 // before the barrier before anything sent after it. A creation or a capture
-// is therefore on disk whenever a later write is, such as the session record
-// that reports it. A power loss can drop the most recent writes, but never an
-// earlier one while keeping a later one. A crash of the process loses
-// nothing, as the kernel already holds the data.
+// is therefore on disk whenever a later write to the same drive is, such as
+// the session record that reports it. A power loss can drop the most recent
+// writes, but never an earlier one while keeping a later one. A crash of the
+// process loses nothing, as the kernel already holds the data.
 
 func syncCreatedFile(file *os.File, parent *os.File) error {
 	if err := fsync(file); err != nil {
@@ -41,14 +41,15 @@ func barrierSync(file *os.File) error {
 		_, err := unix.FcntlInt(file.Fd(), unix.F_BARRIERFSYNC, 0)
 		return err
 	})
-	return barrierResult(err, func() error { return fsync(file) })
+	return barrierResult(err, file.Sync)
 }
 
-// barrierResult falls back to a plain fsync on a file system without
+// barrierResult falls back to a full sync (file.Sync, F_FULLFSYNC, or a
+// plain fsync where that is unsupported too) on a file system without
 // barriers.
-func barrierResult(err error, fsync func() error) error {
+func barrierResult(err error, sync func() error) error {
 	if errors.Is(err, unix.ENOTSUP) {
-		return fsync()
+		return sync()
 	}
 	return err
 }

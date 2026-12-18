@@ -13,8 +13,13 @@ import (
 )
 
 type Config struct {
-	Shell         string
-	Directory     string
+	Shell     string
+	Directory string
+	// BaseDirectory holds each command's captured output. Keep it on the
+	// session store's drive, as under the store's directory: on Darwin the
+	// captures are synced with a write barrier, which orders them only
+	// before later writes to the same drive, such as the record of the
+	// command's exit.
 	BaseDirectory string
 }
 

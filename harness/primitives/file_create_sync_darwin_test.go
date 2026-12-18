@@ -15,13 +15,13 @@ func TestBarrierResult(t *testing.T) {
 	tests := []struct {
 		name      string
 		err       error
-		fsyncErr  error
+		syncErr   error
 		want      error
 		wantFsync bool
 	}{
 		{name: "success"},
 		{name: "unsupported", err: unix.ENOTSUP, wantFsync: true},
-		{name: "unsupported fsync failure", err: unix.ENOTSUP, fsyncErr: fsyncErr, want: fsyncErr, wantFsync: true},
+		{name: "unsupported fsync failure", err: unix.ENOTSUP, syncErr: fsyncErr, want: fsyncErr, wantFsync: true},
 		{name: "failure", err: barrierErr, want: barrierErr},
 	}
 
@@ -30,7 +30,7 @@ func TestBarrierResult(t *testing.T) {
 			called := false
 			err := barrierResult(test.err, func() error {
 				called = true
-				return test.fsyncErr
+				return test.syncErr
 			})
 			if !errors.Is(err, test.want) || (test.want == nil && err != nil) {
 				t.Fatalf("error = %v, want %v", err, test.want)
