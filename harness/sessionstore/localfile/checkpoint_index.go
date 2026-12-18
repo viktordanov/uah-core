@@ -87,7 +87,7 @@ func (r checkpointRecord) replay(tail io.Reader, size int64) (*Checkpoint, error
 	if err != nil {
 		return nil, err
 	}
-	state, n, err := decodeRecords(tail, state, nil)
+	state, n, err := decodeRecords(tail, state, nil, restoreOperations)
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint tail: %w", err)
 	}

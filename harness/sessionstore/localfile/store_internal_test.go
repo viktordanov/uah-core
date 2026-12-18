@@ -24,7 +24,7 @@ func TestStoreLoadsGoldenLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, committedSize, err := store.readState(t.Context(), "golden-session")
+	got, committedSize, err := store.readState(t.Context(), "golden-session", restoreOperations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestStoreLoadsGoldenForkLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, committedSize, err := store.readState(t.Context(), "golden-fork")
+	got, committedSize, err := store.readState(t.Context(), "golden-fork", restoreOperations)
 	if err != nil {
 		t.Fatal(err)
 	}
