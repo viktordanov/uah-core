@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -243,7 +242,10 @@ func (t *WebSocketTransport) send(req *http.Request, r wsRequest) (*http.Respons
 		if trace != nil && trace.GotConn != nil {
 			trace.GotConn(httptrace.GotConnInfo{Reused: !c.fresh})
 		}
-		frame, incremental, reason := r.frame(cont, turnState)
+		frame, incremental, reason, err := r.frame(cont, turnState)
+		if err != nil {
+			return t.failed(req, c, err)
+		}
 		if !incremental && reason == "" {
 			reason = or(lost, SendNoPrevious)
 		}
@@ -629,6 +631,8 @@ func (c countingConn) Write(p []byte) (int, error) {
 // input and client_metadata, as `,"name":value` each, its input items, and
 // its client_metadata, which Codex leaves out of the comparison too.
 type wsRequest struct {
+	keys     requestKeys
+	pending  *pendingInput
 	size     int64
 	digest   *inputDigest
 	fields   []byte
@@ -699,14 +703,41 @@ func readItems(dec *jsontext.Decoder, body []byte) ([][]byte, error) {
 // frame is the request's response.create message: the input after the
 // continuation's, with its response's ID, when the request continues it;
 // else the whole input and, with a continuation, why not.
-func (r *wsRequest) frame(cont *continuation, turnState string) ([]byte, bool, string) {
-	input, incremental, reason := r.input, false, ""
+func (r *wsRequest) frame(cont *continuation, turnState string) ([]byte, bool, string, error) {
+	// Recheck on every attempt. A reconnect or a rejected response ID can
+	// require the entire input after an incremental write.
+	var reason string
 	if cont != nil && !r.previous {
+		// A different connection may need bytes in the skipped range.
+		if r.pending != nil && (cont.input != nil || cont.digest == nil || cont.digest.count < r.pending.hint.wire.count) {
+			if err := r.materialize(); err != nil {
+				return nil, false, "", err
+			}
+		}
 		var suffix [][]byte
 		if suffix, reason = r.after(cont); reason == "" {
-			input, incremental = suffix, true
+			return r.renderFrame(suffix, cont, turnState), true, "", nil
 		}
 	}
+	if err := r.materialize(); err != nil {
+		return nil, false, "", err
+	}
+	return r.renderFrame(r.input, nil, turnState), false, reason, nil
+}
+
+func (r *wsRequest) materialize() error {
+	if r.pending == nil {
+		return nil
+	}
+	full, err := r.pending.full()
+	if err != nil {
+		return err
+	}
+	r.input, r.pending = full, nil
+	return nil
+}
+
+func (r *wsRequest) renderFrame(input [][]byte, cont *continuation, turnState string) []byte {
 	size := len(r.fields) + 256 + len(turnState)
 	for _, item := range input {
 		size += len(item) + 1
@@ -714,7 +745,7 @@ func (r *wsRequest) frame(cont *continuation, turnState string) ([]byte, bool, s
 	frame := make([]byte, 0, size)
 	frame = append(frame, `{"type":"response.create"`...)
 	frame = append(frame, r.fields...)
-	if incremental {
+	if cont != nil {
 		frame = append(frame, `,"previous_response_id":`...)
 		frame, _ = jsontext.AppendQuote(frame, cont.id)
 	}
@@ -731,7 +762,7 @@ func (r *wsRequest) frame(cont *continuation, turnState string) ([]byte, bool, s
 	}
 	frame = append(frame, "]}"...)
 
-	return frame, incremental, reason
+	return frame
 }
 
 // clientMetadata is the request's client_metadata with the turn state,
@@ -791,6 +822,7 @@ func (r *wsRequest) after(cont *continuation) ([][]byte, string) {
 // its request's fields and input, and its output items (nil when one could
 // not be named).
 type continuation struct {
+	keys   requestKeys
 	id     string
 	fields []byte
 	input  [][]byte
@@ -802,10 +834,10 @@ type continuation struct {
 // shared with InputCache. Larger requests, including middleware rewrites
 // backed by a single buffer, must not stay live for a socket's idle timeout.
 func (r wsRequest) continuation(id string, output []outputItem) *continuation {
-	c := continuation{id: id, fields: r.fields, input: r.input, digest: r.digest, output: output}
+	c := continuation{keys: r.keys, id: id, fields: r.fields, input: r.input, digest: r.digest, output: output}
 	if output == nil {
-		c.input, c.digest = nil, nil // an unnamed output prevents continuation
-	} else if r.size > maxInputBytes || len(r.input) > maxInputItems {
+		c.input, c.digest, c.keys = nil, nil, requestKeys{} // an unnamed output prevents continuation
+	} else if r.pending != nil || r.size > maxInputBytes || len(r.input) > maxInputItems {
 		return c.compact()
 	}
 	return &c
@@ -819,6 +851,8 @@ func (c continuation) compact() *continuation {
 		r.digestPrefix(len(r.input))
 		c.digest = r.digest
 	}
+	c.keys.release(c.digest)
+	c.keys = requestKeys{}
 	c.input = nil
 
 	return &c
@@ -829,23 +863,28 @@ type inputDigest struct {
 	sum   [sha256.Size]byte
 }
 
-// digestPrefix checks the previous input and prepares the next continuation
-// in one pass. Include lengths so moving bytes between items changes the sum.
+// Each step hashes the previous fixed-width sum and exactly one item.
+// A verified prefix can seed the chain without storing any of its bytes.
 func (r *wsRequest) digestPrefix(n int) (prefix [sha256.Size]byte) {
-	h := sha256.New()
-	var size [8]byte
-	for i, item := range r.input {
-		if i == n {
-			h.Sum(prefix[:0])
-		}
-		binary.LittleEndian.PutUint64(size[:], uint64(len(item)))
-		h.Write(size[:])
-		h.Write(item)
+	var sum [sha256.Size]byte
+	start := 0
+	if r.pending != nil {
+		start = r.pending.hint.wire.count
+		sum = r.pending.hint.wire.sum
 	}
-	r.digest = &inputDigest{count: len(r.input)}
-	h.Sum(r.digest.sum[:0])
+	h := sha256.New()
+	for i := start; i < len(r.input); i++ {
+		if i == n {
+			prefix = sum
+		}
+		h.Reset()
+		h.Write(sum[:])
+		h.Write(r.input[i])
+		h.Sum(sum[:0])
+	}
+	r.digest = &inputDigest{count: len(r.input), sum: sum}
 	if n == len(r.input) {
-		return r.digest.sum
+		return sum
 	}
 	return prefix
 }

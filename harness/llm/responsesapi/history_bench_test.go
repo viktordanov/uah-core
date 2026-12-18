@@ -17,18 +17,19 @@ import (
 // BenchmarkRespondHistory covers the real adapter and transport, including
 // preparing the input. The local endpoint drains each request without parsing
 // its history. Cold clears the input cache, leaving the connection warm.
-// Append adds one follow-up per iteration. Compare equal iteration counts
-// (-benchtime=40x) so the appended workloads grow by the same amount.
+// Idle also releases the socket input. Idle and append each add a follow-up.
+// Compare equal iteration counts (-benchtime=40x) so the appended
+// workloads grow by the same amount.
 func BenchmarkRespondHistory(b *testing.B) {
 	server := httptest.NewServer(http.HandlerFunc(acceptHistory))
 	defer server.Close()
 	for _, turns := range []int{100, 1000} {
-		for _, mode := range []string{"http", "websocket", "http-cold", "http-append", "websocket-append"} {
+		for _, mode := range []string{"http", "websocket", "http-cold", "websocket-idle", "http-append", "websocket-append"} {
 			b.Run(fmt.Sprintf("turns=%d/%s", turns, mode), func(b *testing.B) {
 				request := benchmarkRequest(turns)
 				client := &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 				var incremental atomic.Int64
-				socket := mode == "websocket" || mode == "websocket-append"
+				socket := mode == "websocket" || mode == "websocket-append" || mode == "websocket-idle"
 				if socket {
 					ws := &WebSocketTransport{HTTP: client.Transport, Sent: func(_ *http.Request, send WebSocketSend) {
 						if send.Incremental {
@@ -52,6 +53,10 @@ func BenchmarkRespondHistory(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
 					switch mode {
+					case "websocket-idle":
+						cache.Clear()
+						client.Transport.(*WebSocketTransport).ReleaseIdleInput()
+						request.Input = append(request.Input, more)
 					case "http-cold":
 						cache.Clear()
 					case "http-append", "websocket-append":

@@ -1,0 +1,201 @@
+package responsesapi
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/viktordanov/uah-core/harness/llm"
+)
+
+func idleRequest() llm.Request {
+	r := benchmarkRequest(1)
+	r.Input[4].Data.(llm.ToolResult).Output[0].Value = strings.Repeat("x", 1<<20)
+	return r
+}
+
+func idleCall(t *testing.T, c *wsClient, r llm.Request) llm.Request {
+	t.Helper()
+	res, err := c.Respond(t.Context(), r, llm.RequestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Adapter.(*adapter).inputs.Clear()
+	c.ws.ReleaseIdleInput()
+	c.ws.mu.Lock()
+	last := c.ws.last
+	c.ws.mu.Unlock()
+	if last == nil || last.input != nil || last.digest == nil || last.keys.keys != nil || last.keys.slot != nil {
+		t.Fatal("idle socket did not release its input and keys")
+	}
+	canonical, err := requestInput(llm.InputForTools(r.Input, r.Tools))
+	check := wsRequest{input: canonical}
+	if err != nil || last.digest.count != len(canonical) || last.digest.sum != check.digestPrefix(len(canonical)) {
+		t.Fatalf("socket digest differs from the complete input, err=%v", err)
+	}
+	r.Input = append(slices.Clone(r.Input), res.Output...)
+	r.Input = append(r.Input, userItem("next"))
+	return r
+}
+
+// All fallbacks must send exactly the canonical bytes even if an earlier
+// attempt already wrote a suffix on a connection the server has forgotten.
+func TestIdleContinuation(t *testing.T) {
+	for _, name := range []string{"lost", "reset", "replacement", "tool", "reasoning", "schema", "output"} {
+		t.Run(name, func(t *testing.T) {
+			s := newWSServer(t)
+			c := newWSClient(t, s)
+			req := idleCall(t, c, idleRequest())
+			cache := c.Adapter.(*adapter).inputs
+			if cache.hints == nil || cache.hints.Load() == nil || cache.encoded != nil || cache.items != nil {
+				t.Fatal("expected only a compact continuation hint")
+			}
+			switch name {
+			case "lost":
+				// Extend the verified digest twice before the server loses the ID.
+				for range 2 {
+					req = idleCall(t, c, req)
+				}
+				for _, frame := range s.creates()[1:] {
+					if len(frame.Input) != 1 || frame.Previous == "" {
+						t.Fatal("append lost its continuation")
+					}
+				}
+				c.ws.mu.Lock()
+				c.ws.last.id = "expired"
+				c.ws.mu.Unlock()
+			case "reset":
+				c.ws.CloseIdleConnections()
+			case "replacement":
+				req.Input[0] = userItem("correction")
+			case "tool":
+				req.Input[4].Data.(llm.ToolResult).Output[0].Value = "changed"
+			case "reasoning":
+				raw := req.Input[2].Data.(llm.Reasoning).Raw
+				raw[bytes.Index(raw, []byte("gAAAA"))] = 'y'
+			case "schema":
+				req.Tools[0].Parameters["type"] = "number"
+			case "output":
+				i := len(req.Input) - 2
+				data := req.Input[i].Data.(llm.Message)
+				data.Text = "corrected"
+				req.Input[i].Data = data
+			}
+			idleCall(t, c, req)
+			if name == "lost" {
+				sends := c.reported()
+				if len(sends) != 5 || !sends[3].Incremental || sends[4].Incremental || sends[4].Reason != SendNotFound {
+					t.Fatalf("sends=%+v", sends)
+				}
+			}
+			frames := s.creates()
+			got := frames[len(frames)-1]
+			want, err := requestInput(req.Input)
+			if err != nil || got.Previous != "" || len(got.Input) != len(want) {
+				t.Fatalf("incomplete replay, err=%v", err)
+			}
+			for i := range want {
+				if !bytes.Equal(got.Input[i], want[i]) {
+					t.Fatalf("item %d differs", i)
+				}
+			}
+		})
+	}
+}
+
+// A wrapper, HTTP retry or trace can read the original request long after
+// the application has changed its own copy. Readers have separate cursors.
+func TestIdleRequestBodies(t *testing.T) {
+	c := newWSClient(t, newWSServer(t))
+	req := idleCall(t, c, idleRequest())
+	body, err := c.Adapter.(*adapter).preparePayload(req, "")
+	if err != nil || body.pending == nil || body.input[0] != nil {
+		t.Fatalf("did not defer the prefix, err=%v", err)
+	}
+	want, err := requestBody(req, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Input[2].Data.(llm.Reasoning).Raw[0] = '?'
+	req.Input[4].Data.(llm.ToolResult).Output[0].Value = "overwritten"
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			replay := body.replay(&http.Request{})
+			defer replay.Body.Close()
+			got, err := io.ReadAll(replay.Body)
+			if err != nil || int64(len(want)) != replay.ContentLength || !bytes.Equal(got, want) {
+				t.Errorf("different replay, err=%v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if !bytes.Equal(body.bytes(), want) {
+		t.Fatal("different trace")
+	}
+}
+
+func TestIdlePrefixObservesLegacySearchReply(t *testing.T) {
+	c := newWSClient(t, newWSServer(t))
+	req := idleRequest()
+	req.Tools = append(req.Tools, llm.Tool{Type: llm.ToolSearch, Name: "tool_search"})
+	req.Input = append(req.Input,
+		llm.Item{Type: llm.ItemToolCall, Data: llm.ToolCall{CallID: "c", Name: "tool_search", Arguments: "{}", Search: true}},
+		llm.Item{Type: llm.ItemToolResult, Data: llm.ToolResult{CallID: "c"}},
+	)
+	req = idleCall(t, c, req)
+	req.Input = append(req.Input, llm.Item{Type: llm.ItemToolResult, Data: llm.ToolResult{CallID: "c", Output: []llm.ToolResultOutput{{Kind: llm.ToolResultTool, Value: `{"Type":"function","Name":"x"}`}}}})
+	cache := c.Adapter.(*adapter).inputs
+	got, _, pending, err := cache.prepare(req.Input)
+	if err != nil || pending != nil {
+		t.Fatalf("reused a reclassified result, err=%v", err)
+	}
+	want, err := requestInput(req.Input)
+	if err != nil || !slices.EqualFunc(got, want, bytes.Equal) {
+		t.Fatalf("changed search result, err=%v", err)
+	}
+}
+
+// Releasing a busy socket must not displace its in-flight continuation.
+// A second caller using this cache can safely fall back to HTTP.
+func TestBusyIdleContinuation(t *testing.T) {
+	s := newWSServer(t)
+	c := newWSClient(t, s)
+	req := idleCall(t, c, idleRequest())
+	hold := make(chan struct{})
+	arrived := make(chan struct{})
+	s.mu.Lock()
+	s.answer = func(n int) wsAnswer {
+		if n == 2 {
+			close(arrived)
+			return wsAnswer{Hold: hold}
+		}
+		return wsAnswer{}
+	}
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := c.Respond(ctx, req, llm.RequestOptions{}); done <- err }()
+	select {
+	case <-arrived:
+	case <-ctx.Done():
+		close(hold)
+		t.Fatal(ctx.Err())
+	}
+	c.ws.ReleaseIdleInput()
+	c.Adapter.(*adapter).inputs.Clear()
+	_, err := c.Respond(ctx, req, llm.RequestOptions{})
+	close(hold)
+	first := <-done
+	sends := c.reported()
+	if first != nil || err != nil || len(sends) != 3 || !sends[1].Incremental || sends[2].Reason != SendBusy {
+		t.Fatalf("first %v concurrent %v sends %+v", first, err, sends)
+	}
+}

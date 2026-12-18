@@ -6,14 +6,16 @@ import (
 	"net/http"
 )
 
-// requestPayload retains an immutable envelope and the already encoded input
-// items. HTTP reads them in order. A WebSocket can compare the items directly,
-// without first copying all of them into a document and parsing it again.
+// requestPayload owns an immutable envelope and input. A verified prefix
+// can have empty slots backed by pending. HTTP and traces reconstruct the
+// complete body. A continuing WebSocket can use just the encoded suffix.
 type requestPayload struct {
 	envelope []byte
 	input    requestInputItems
 	offset   int // position of the 0 in "input":[0], or len(envelope) without input
 	size     int64
+	keys     requestKeys
+	pending  *pendingInput
 }
 
 func newRequestPayload(envelope []byte, pos inputPosition, input requestInputItems) (*requestPayload, error) {
@@ -66,6 +68,7 @@ func (p *requestPayload) webSocketRequest() (wsRequest, error) {
 	r.size = p.size
 	if len(p.input) != 0 {
 		r.input = p.input
+		r.keys, r.pending = p.keys, p.pending
 	}
 	return r, err
 }
@@ -87,6 +90,15 @@ type payloadReader struct {
 func (r *payloadReader) Close() error { return nil }
 
 func (r *payloadReader) Read(dst []byte) (int, error) {
+	if r.body.pending != nil {
+		full, err := r.body.pending.full()
+		if err != nil {
+			return 0, err
+		}
+		copyBody := *r.body
+		copyBody.input, copyBody.pending = full, nil
+		r.body = &copyBody
+	}
 	n := 0
 	for n < len(dst) {
 		if len(r.remaining) != 0 {

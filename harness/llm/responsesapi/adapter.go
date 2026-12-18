@@ -119,11 +119,7 @@ func (adapter *adapter) Respond(ctx context.Context, request llm.Request, option
 	if adapter.cacheKeyPlacement.UsePromptCacheKeyField {
 		promptCacheKey = key
 	}
-	input, err := adapter.inputs.encode(llm.InputForTools(request.Input, request.Tools))
-	if err != nil {
-		return llm.Response{}, err
-	}
-	body, err := prepareRequestBody(request, input, promptCacheKey, adapter.extensions)
+	body, err := adapter.preparePayload(request, promptCacheKey)
 	if err != nil {
 		return llm.Response{}, err
 	}
@@ -138,6 +134,22 @@ func (adapter *adapter) Respond(ctx context.Context, request llm.Request, option
 		return llm.Response{}, fmt.Errorf("create response: %w", providerError(statusCode, responseBody))
 	}
 	return decodeResponse(responseBody)
+}
+
+func (adapter *adapter) preparePayload(request llm.Request, promptCacheKey string) (*requestPayload, error) {
+	input, keys, pending, err := adapter.inputs.prepare(llm.InputForTools(request.Input, request.Tools))
+	if err != nil {
+		return nil, err
+	}
+	body, err := prepareRequestBody(request, input, promptCacheKey, adapter.extensions)
+	if err != nil {
+		return nil, err
+	}
+	body.keys, body.pending = keys, pending
+	if pending != nil {
+		body.size += pending.hint.bytes
+	}
+	return body, nil
 }
 
 const (

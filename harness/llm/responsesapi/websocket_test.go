@@ -397,14 +397,14 @@ func TestWebSocketContinuationComparesWhatItemsSay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if frame, _, _ := withMetadata.frame(nil, "ts-1"); !strings.Contains(string(frame), `"client_metadata":{"a":"b","x-codex-turn-state":"ts-1"}`) {
+	if frame, _, _, err := withMetadata.frame(nil, "ts-1"); err != nil || !strings.Contains(string(frame), `"client_metadata":{"a":"b","x-codex-turn-state":"ts-1"}`) {
 		t.Fatalf("frame = %s, want the turn state merged into the body's metadata", frame)
 	}
 	nullMetadata, err := parseWSRequest([]byte(`{"model":"m","client_metadata":null,"input":[]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if frame, _, _ := nullMetadata.frame(nil, "ts-1"); !strings.Contains(string(frame), `"client_metadata":{"x-codex-turn-state":"ts-1"}`) {
+	if frame, _, _, err := nullMetadata.frame(nil, "ts-1"); err != nil || !strings.Contains(string(frame), `"client_metadata":{"x-codex-turn-state":"ts-1"}`) {
 		t.Fatalf("frame = %s", frame)
 	}
 
@@ -414,7 +414,7 @@ func TestWebSocketContinuationComparesWhatItemsSay(t *testing.T) {
 		t.Fatal(err)
 	}
 	cont := &continuation{id: "resp_1", fields: r.fields, input: r.input[:0], output: []outputItem{}}
-	if frame, incremental, _ := r.frame(cont, ""); incremental || strings.Count(string(frame), "previous_response_id") != 1 {
+	if frame, incremental, _, err := r.frame(cont, ""); err != nil || incremental || strings.Count(string(frame), "previous_response_id") != 1 {
 		t.Fatalf("frame = %s, want the body's own previous_response_id only", frame)
 	}
 }
@@ -826,7 +826,7 @@ func BenchmarkWebSocketFrame(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				if _, incremental, reason := r.frame(cont, ""); !incremental {
+				if _, incremental, reason, err := r.frame(cont, ""); err != nil || !incremental {
 					b.Fatalf("the request does not continue: %s", reason)
 				}
 			}

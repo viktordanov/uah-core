@@ -121,8 +121,14 @@ func TestRequestPayloadMatchesFullBody(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			oldFrame, _, _ := legacy.frame(nil, "turn-state")
-			frame, _, _ := parsed.frame(nil, "turn-state")
+			oldFrame, _, _, err := legacy.frame(nil, "turn-state")
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame, _, _, err := parsed.frame(nil, "turn-state")
+			if err != nil {
+				t.Fatal(err)
+			}
 			if !bytes.Equal(frame, oldFrame) {
 				t.Fatal("websocket payload differs from the original message")
 			}
