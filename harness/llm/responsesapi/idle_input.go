@@ -24,12 +24,14 @@ type requestKeys struct {
 	slot  *atomic.Pointer[idleHint]
 	keys  []inputKey
 	bytes int64
+	hint  *idleHint // replaces keys when a completed request drops its input
 }
 
-func (k requestKeys) release(digest *inputDigest) {
+func (k *requestKeys) compact(digest *inputDigest) {
 	if k.slot != nil && len(k.keys) == digest.count {
-		k.slot.Store(&idleHint{source: sourceSum(k.keys), wire: *digest, bytes: k.bytes})
+		k.hint = &idleHint{source: sourceSum(k.keys), wire: *digest, bytes: k.bytes}
 	}
+	k.keys = nil
 }
 
 func sourceSum(keys []inputKey) (sum inputKey) {
@@ -78,7 +80,7 @@ func (cache *InputCache) prepare(items []llm.Item) (requestInputItems, requestKe
 	slot := cache.hints
 	cache.mu.Unlock()
 	var keys requestKeys
-	// Consume once. A successful continuation can publish a fresh hint.
+	// Consume once. Only the next explicit idle release can rearm it.
 	// A move to HTTP or an unrelated session restores ordinary caching.
 	if hint := slot.Swap(nil); hint != nil && len(items) >= hint.wire.count && len(items) <= maxInputItems {
 		in, err := resumeInput(items, hint, &keys)

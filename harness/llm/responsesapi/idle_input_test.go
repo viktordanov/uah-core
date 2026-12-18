@@ -199,3 +199,40 @@ func TestBusyIdleContinuation(t *testing.T) {
 		t.Fatalf("first %v concurrent %v sends %+v", first, err, sends)
 	}
 }
+
+func TestIdleContinuationRewarmsCache(t *testing.T) {
+	s := newWSServer(t)
+	c := newWSClient(t, s)
+	req := idleCall(t, c, idleRequest())
+	cache := c.Adapter.(*adapter).inputs
+	var first []byte
+	for i := range 3 {
+		res, err := c.Respond(t.Context(), req, llm.RequestOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cache.hints.Load() != nil {
+			t.Fatal("active socket published another idle hint")
+		}
+		if i == 0 {
+			if len(cache.encoded) != 0 {
+				t.Fatal("first request after idle rebuilt the prefix")
+			}
+		} else {
+			if len(cache.encoded) != len(req.Input) {
+				t.Fatal("active cache did not refill")
+			}
+			if first != nil && &first[0] != &cache.encoded[0][0] {
+				t.Fatal("active cache did not reuse the encoded prefix")
+			}
+			first = cache.encoded[0]
+		}
+		req.Input = append(req.Input, res.Output...)
+		req.Input = append(req.Input, userItem("next"))
+	}
+	for _, frame := range s.creates()[1:] {
+		if len(frame.Input) != 1 || frame.Previous == "" {
+			t.Fatal("active append lost its continuation")
+		}
+	}
+}
