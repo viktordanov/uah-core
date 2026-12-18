@@ -92,12 +92,16 @@ func (cache *InputCache) encodeKeys(items []llm.Item, k *requestKeys) (requestIn
 	if len(keys) < len(encoded) {
 		retained = slices.Clone(encoded[:len(keys)])
 	}
+	cache.store(epoch, keys, retained)
+	return encoded, nil
+}
+
+func (cache *InputCache) store(epoch uint64, keys []inputKey, encoded requestInputItems) {
 	cache.mu.Lock()
 	if cache.epoch == epoch {
-		cache.items, cache.encoded = keys, retained
+		cache.items, cache.encoded = keys, encoded
 	}
 	cache.mu.Unlock()
-	return encoded, nil
 }
 
 type inputKey [sha256.Size]byte

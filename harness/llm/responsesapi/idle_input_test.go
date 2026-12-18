@@ -113,7 +113,10 @@ func TestIdleContinuation(t *testing.T) {
 // the application has changed its own copy. Readers have separate cursors.
 func TestIdleRequestBodies(t *testing.T) {
 	c := newWSClient(t, newWSServer(t))
-	req := idleCall(t, c, idleRequest())
+	r := idleRequest()
+	r.Input[2].Data = llm.Reasoning{Raw: []byte(` { "type" : "reasoning", "summary":[ "a\u0020b\n\"c" ], "extra":[1.25e+02, -0.0, 0.0000001234] } `)}
+	req := idleCall(t, c, r)
+	req.Input = append(req.Input, benchmarkRequest(1).Input[2])
 	body, err := c.Adapter.(*adapter).preparePayload(req, "")
 	if err != nil || body.pending == nil || body.input[0] != nil {
 		t.Fatalf("did not defer the prefix, err=%v", err)
@@ -122,7 +125,17 @@ func TestIdleRequestBodies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cache := c.Adapter.(*adapter).inputs
+	canonical, err := requestInputItem(req.Input[2], "")
+	if err != nil || len(cache.items) != len(req.Input) || len(cache.encoded) != len(req.Input) || !bytes.Equal(cache.encoded[2], canonical) {
+		t.Fatal("expected sparse cache to hold canonical reasoning bytes")
+	}
+	cache.Clear()
+	if cache.items != nil || cache.encoded != nil {
+		t.Fatal("idle cache still owns sparse reasoning")
+	}
 	req.Input[2].Data.(llm.Reasoning).Raw[0] = '?'
+	req.Input[len(req.Input)-1].Data.(llm.Reasoning).Raw[0] = '?'
 	req.Input[4].Data.(llm.ToolResult).Output[0].Value = "overwritten"
 	var wg sync.WaitGroup
 	for range 3 {
@@ -197,5 +210,46 @@ func TestBusyIdleContinuation(t *testing.T) {
 	sends := c.reported()
 	if first != nil || err != nil || len(sends) != 3 || !sends[1].Incremental || sends[2].Reason != SendBusy {
 		t.Fatalf("first %v concurrent %v sends %+v", first, err, sends)
+	}
+}
+
+func TestIdleContinuationRewarmsCache(t *testing.T) {
+	s := newWSServer(t)
+	c := newWSClient(t, s)
+	req := idleCall(t, c, idleRequest())
+	cache := c.Adapter.(*adapter).inputs
+	var first, reasoning []byte
+	for i := range 3 {
+		res, err := c.Respond(t.Context(), req, llm.RequestOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cache.hints.Load() != nil {
+			t.Fatal("active socket published another idle hint")
+		}
+		if i == 0 {
+			if len(cache.encoded) != len(req.Input) || len(cache.encoded[2]) == 0 || cache.encoded[0] != nil {
+				t.Fatal("first request after idle should only cache immutable reasoning")
+			}
+			reasoning = cache.encoded[2]
+		} else {
+			if len(cache.encoded) != len(req.Input) {
+				t.Fatal("active cache did not refill")
+			}
+			if len(cache.encoded[2]) == 0 || &reasoning[0] != &cache.encoded[2][0] {
+				t.Fatal("active request repeated the reasoning encoding")
+			}
+			if len(cache.encoded[0]) == 0 || (first != nil && &first[0] != &cache.encoded[0][0]) {
+				t.Fatal("active cache did not reuse the encoded prefix")
+			}
+			first = cache.encoded[0]
+		}
+		req.Input = append(req.Input, res.Output...)
+		req.Input = append(req.Input, userItem("next"))
+	}
+	for _, frame := range s.creates()[1:] {
+		if len(frame.Input) != 1 || frame.Previous == "" {
+			t.Fatal("active append lost its continuation")
+		}
 	}
 }

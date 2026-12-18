@@ -130,7 +130,7 @@ var _ http.RoundTripper = (*WebSocketTransport)(nil)
 func (t *WebSocketTransport) ReleaseIdleInput() {
 	t.mu.Lock()
 	last := t.last
-	if t.inUse || last == nil || len(last.input) == 0 {
+	if t.inUse || last == nil || (len(last.input) == 0 && last.keys.hint == nil) {
 		t.mu.Unlock()
 		return
 	}
@@ -141,6 +141,12 @@ func (t *WebSocketTransport) ReleaseIdleInput() {
 	compact := last.compact()
 	t.mu.Lock()
 	if !t.inUse && t.last == last {
+		// A deferred request also drops its input while active. Publish only
+		// on idle so the second active request refills the encoded cache.
+		if compact.keys.hint != nil {
+			compact.keys.slot.Store(compact.keys.hint)
+		}
+		compact.keys = requestKeys{}
 		t.last = compact
 	}
 	t.mu.Unlock()
@@ -851,8 +857,7 @@ func (c continuation) compact() *continuation {
 		r.digestPrefix(len(r.input))
 		c.digest = r.digest
 	}
-	c.keys.release(c.digest)
-	c.keys = requestKeys{}
+	c.keys.compact(c.digest)
 	c.input = nil
 
 	return &c
