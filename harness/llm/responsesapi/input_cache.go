@@ -21,7 +21,12 @@ type InputCache struct {
 	items   []inputKey
 	encoded requestInputItems
 	epoch   uint64
-	hints   *atomic.Pointer[idleHint]
+	// hints is a one-shot slot shared with WebSocket continuations, made
+	// by snapshot. prepare gives it to a large, fully keyed request in
+	// requestKeys.slot. ReleaseIdleInput stores the idle continuation's
+	// idleHint there, and the next prepare takes it with Swap. Clear
+	// leaves it alone: a hint holds digests, never item bytes.
+	hints *atomic.Pointer[idleHint]
 }
 
 const (

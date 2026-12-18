@@ -78,6 +78,15 @@ asynchronous and durable:
   the length-prefixed input and the item count instead. Call
   `ReleaseIdleInput` to use the same compact form between runs while
   preserving the connection. Clear any shared `InputCache` separately.
+  If the released request had at least 1 MiB of input and a cache key
+  for every item, the release also leaves that `InputCache` a one-shot
+  hint: digests of the item keys and of the bytes the connection saw,
+  with no item bytes. The next request through the cache takes the hint.
+  When its first items match, it encodes only the new items and continues
+  the response. HTTP, a retry on a new connection and a trace encode the
+  skipped prefix again. A mismatch or a smaller request uses ordinary
+  caching, and the request after a hit fills the cache again. `Clear`
+  leaves the hint in place.
   The request fields and response items are compared separately.
   Any other request, the first on a
   new connection, and one after a response that did not complete send the
