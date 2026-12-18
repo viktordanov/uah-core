@@ -795,7 +795,7 @@ func (current *coordinator) addItemToLocalState(
 			return item, nil
 		}
 		// The complete output includes messages, reasoning, and tool calls.
-		current.dependencies.ContextBuilder.AddModelResponse(response.Response)
+		current.dependencies.ContextBuilder.AddModelResponse(withoutOrigins(response.Response))
 		if response.TurnID == current.state.currentTurnID {
 			current.state.deliveredInputs = current.state.currentTurnInputs
 		}
@@ -1182,4 +1182,38 @@ func closedInputError(ctx context.Context, name string) error {
 		return err
 	}
 	return fmt.Errorf("%s closed", name)
+}
+
+// withoutOrigins is a stored model response without host stamps: a
+// provider never sets them, so one in a stored response was not the host's
+// and must not reach the context. Only the host's own items (a translated
+// result, an input, a seed) carry a stamp.
+func withoutOrigins(response llm.Response) llm.Response {
+	var output []llm.Item
+	for i, item := range response.Output {
+		switch data := item.Data.(type) {
+		case llm.Message:
+			if data.Origin == "" {
+				continue
+			}
+			data.Origin = ""
+			item.Data = data
+		case llm.ToolResult:
+			if data.Origin == "" {
+				continue
+			}
+			data.Origin = ""
+			item.Data = data
+		default:
+			continue
+		}
+		if output == nil {
+			output = slices.Clone(response.Output)
+		}
+		output[i] = item
+	}
+	if output != nil {
+		response.Output = output
+	}
+	return response
 }

@@ -48,8 +48,9 @@ type Builder interface {
 	Build() (Result, error)
 }
 
-// AddResult preserves the originating call type in builders that support it.
-// Existing Builder implementations still receive the ID and output.
+// AddResult preserves the originating call type and origin in builders that
+// support it. Existing Builder implementations still receive the ID and
+// output, without the origin: a stamp is lost there, never invented.
 func AddResult(b Builder, result llm.ToolResult, running bool) {
 	if typed, ok := b.(interface{ AddResult(llm.ToolResult, bool) }); ok {
 		typed.AddResult(result, running)

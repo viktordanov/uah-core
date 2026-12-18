@@ -87,8 +87,10 @@ type ToolResult struct {
 	CallType ToolType `json:",omitzero"`
 	// Origin is what the tool's result translator stamped on a finished
 	// result, as Message.Origin says who wrote a message; a running
-	// placeholder has none. It is never sent to a provider and is not part
-	// of a prompt-cache key.
+	// placeholder has none. A translator derives it only from the call's
+	// persisted operations, so a replay stamps the result again as it was;
+	// a result in a model response never keeps one. It is never sent to a
+	// provider and is not part of a prompt-cache key.
 	Origin string `json:",omitzero"`
 }
 
