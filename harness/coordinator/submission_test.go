@@ -54,7 +54,7 @@ func TestCoordinatorSubmissionBoundarySurvivesRecovery(t *testing.T) {
 				}
 				suffix := []llm.Item{
 					{Type: llm.ItemToolResult, Data: llm.ToolResult{CallID: "call-0", Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: string(operation.StatusCompleted)}}}},
-					{Type: llm.ItemMessage, Data: llm.Message{Role: llm.RoleUser, Text: "user requested stop"}},
+					{Type: llm.ItemMessage, Data: llm.Message{Role: llm.RoleUser, Text: "user requested stop", Origin: llm.OriginHeartbeat}},
 				}
 				want := sent
 				want.Input = append(append([]llm.Item(nil), original...), suffix...)

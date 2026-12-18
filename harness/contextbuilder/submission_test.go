@@ -46,7 +46,7 @@ func TestBuilderPlacesResponseBeforeUnsubmittedInputs(t *testing.T) {
 			suffix := []llm.Item{
 				{Type: llm.ItemToolResult, Data: llm.ToolResult{CallID: "A", Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: "done A"}}}},
 				{Type: llm.ItemMessage, Data: llm.Message{Role: llm.RoleUser, Text: "continue"}},
-				{Type: llm.ItemMessage, Data: llm.Message{Role: llm.RoleUser, Text: "heartbeat"}},
+				{Type: llm.ItemMessage, Data: llm.Message{Role: llm.RoleUser, Text: "heartbeat", Origin: llm.OriginHeartbeat}},
 				{Type: llm.ItemReasoning, Data: llm.Reasoning{Summary: []string{"added reasoning"}}},
 			}
 			wantPreview := append(append([]llm.Item(nil), original...), suffix...)

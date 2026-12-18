@@ -80,7 +80,7 @@ func (current *builder) AddControlMessage(request inbox.ControlMessage) {
 	case inbox.Heartbeat:
 		current.stagedSuffix = append(current.stagedSuffix, llm.Item{
 			Type: llm.ItemMessage,
-			Data: llm.Message{Role: llm.RoleUser, Text: request.Reason},
+			Data: llm.Message{Role: llm.RoleUser, Text: request.Reason, Origin: llm.OriginHeartbeat},
 		})
 	}
 }

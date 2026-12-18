@@ -39,7 +39,18 @@ type Message struct {
 	Role  Role
 	Text  string
 	Phase string
+	// Origin names the harness component that wrote the message, such as
+	// OriginHeartbeat; it is empty for a message from an input or from the
+	// model. A consumer can tell text the harness wrote from text the user
+	// sent, whatever their words. It is never sent to a provider and is
+	// not part of a prompt-cache key. A log keeps it, and a log written
+	// before it existed decodes with it empty.
+	Origin string `json:",omitzero"`
 }
+
+// OriginHeartbeat marks the user-role message the context builder writes
+// for a heartbeat's reason.
+const OriginHeartbeat = "heartbeat"
 
 // Custom marks a call to a custom tool. Its Arguments hold the raw input text
 // the model wrote rather than a JSON object.

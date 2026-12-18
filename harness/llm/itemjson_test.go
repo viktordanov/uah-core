@@ -113,3 +113,35 @@ func TestItemJSONOmitsFunctionCallCustomField(t *testing.T) {
 		t.Fatalf("encoded = %s, want %s", encoded, want)
 	}
 }
+
+// TestMessageOriginJSON: a log keeps a message's Origin, leaves it out
+// when empty, and decodes a message written before it existed with it
+// empty.
+func TestMessageOriginJSON(t *testing.T) {
+	marked := Item{Type: ItemMessage, Data: Message{Role: RoleUser, Text: "summary", Origin: "compaction"}}
+	data, err := json.Marshal(marked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Item
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, marked) {
+		t.Fatalf("round trip = %#v, want %#v", got, marked)
+	}
+	plain, err := json.Marshal(Item{Type: ItemMessage, Data: Message{Role: RoleUser, Text: "hi"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), "Origin") {
+		t.Fatalf("empty Origin encoded: %s", plain)
+	}
+	var old Item
+	if err := json.Unmarshal([]byte(`{"ProviderID":"","Type":"message","Data":{"Role":"user","Text":"hi","Phase":""}}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if msg := old.Data.(Message); msg.Origin != "" || msg.Text != "hi" {
+		t.Fatalf("old message = %#v", msg)
+	}
+}
