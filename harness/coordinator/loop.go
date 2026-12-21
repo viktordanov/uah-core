@@ -618,6 +618,7 @@ func (current *coordinator) handleModelResponse(
 	ctx context.Context,
 	response sessionstore.ModelResponse,
 ) ([]sessionstore.ToolCallStatus, error) {
+	response.Response.Usage.Raw = withoutItemAttribution(response.Response.Usage.Raw)
 	item, err := current.addItemToLocalState(sessionstore.Item{
 		Kind: sessionstore.ItemModelResponse,
 		Data: response,

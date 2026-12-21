@@ -24,6 +24,12 @@ asynchronous and durable:
   staged file and `localfile.CommittedSize` to locate the last complete
   line. The host validates, flushes and publishes the records. Discard
   staged output after an encoding error.
+  When recording a new model response, the coordinator omits the
+  `Usage.Raw.attribution.items` map from both the session and its event
+  stream. This map can repeat every item in context on every turn.
+  Token counts, tool estimates in `attribution.request_fields` and other
+  provider fields survive. Direct client responses and old records keep
+  the original data.
 - **Checkpoint recovery.** `coordinator.Dependencies.RequestContext` can
   capture a request's durable cursor before dispatch. `coordinator.Reconstruct`
   renders the recorded prefix without submitting work. Pass its projected
